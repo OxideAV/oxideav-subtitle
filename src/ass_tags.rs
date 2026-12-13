@@ -355,7 +355,7 @@ pub enum AssTag {
     /// `\move(<x1>,<y1>,<x2>,<y2>[,<t1>,<t2>])` — constant-speed line
     /// movement from `(x1, y1)` to `(x2, y2)` in script-resolution
     /// coordinates. `times` carries the optional `<t1>, <t2>`
-    /// "Animation beginning, ending time offset [ms]" pair, relative
+    /// "Animation beginning, ending time offset \[ms\]" pair, relative
     /// to the line's start time; "Specifying both t1 and t2 as 0
     /// (zero) is the same as using the first version" but the two
     /// spellings are kept distinct so [`emit`] stays byte-stable.
@@ -1446,7 +1446,7 @@ fn canon_decimal(s: &str) -> bool {
 
 /// Decode a font-metric parameter run (`\fs`, `\fsc*`, `\fsp`, `\fr*`
 /// degrees) into an `f64`. Returns `None` for the empty / reset run or
-/// any spelling outside [`canon_decimal`].
+/// any spelling outside `canon_decimal`.
 pub fn decode_decimal(s: &str) -> Option<f64> {
     canon_decimal(s).then(|| s.parse().ok()).flatten()
 }

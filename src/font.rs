@@ -9,7 +9,7 @@
 //! supplement (0xA1..=0xFF) — roughly 190 glyphs.
 //!
 //! The glyph shapes are hand-authored specifically for this crate from
-//! a plain ASCII-art description (see [`GLYPH_ASCII`]). They are not a
+//! a plain ASCII-art description (see `GLYPH_ASCII`). They are not a
 //! verbatim copy of the public-domain VGA ROM font — we chose to avoid
 //! the dependency on an external file and keep everything self-contained
 //! in the source.

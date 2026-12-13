@@ -1093,7 +1093,7 @@ pub fn effective_style_for_cue_index(
 /// Because the IR [`SubtitleStyle`] records only *set* values (an unset
 /// boolean is indistinguishable from an explicit `normal`/`none`), merging
 /// overlays each `Some` option, each `true` flag, and any non-default
-/// [`TextAlign`]; it never clears a value a more-specific style already set.
+/// [`TextAlign`](crate::ir::TextAlign); it never clears a value a more-specific style already set.
 ///
 /// Returns `None` when the reference is empty or resolves to no known style.
 /// A reference cycle among nested chains is broken safely (each id is

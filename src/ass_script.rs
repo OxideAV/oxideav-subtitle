@@ -499,7 +499,7 @@ fn align_to_numpad(a: TextAlign) -> u8 {
 }
 
 /// Emit an IR segment tree as an ASS Dialogue `Text` field — the inverse
-/// of [`push_span_segments`].
+/// of `push_span_segments`.
 ///
 /// Style nodes wrap their run in an opening override block and a closing
 /// reset block (`{\b1}…{\b0}`); colour nodes use `{\c&H..&}…{\c}`;
