@@ -1672,28 +1672,32 @@ fn parse_ttml_time(s: &str, ctx: &TimingCtx) -> Option<i64> {
         let sp = parts[2];
         if let Some((int_p, frac_p)) = sp.split_once('.') {
             let sec: i64 = int_p.parse().ok()?;
-            // Fractional seconds — pad / truncate to 6 digits.
-            let frac: String = frac_p.chars().take(6).collect();
-            let pad_len = 6 - frac.len();
-            let mut pad = String::new();
-            for _ in 0..pad_len {
-                pad.push('0');
-            }
-            let frac_us: i64 = (frac + &pad).parse().unwrap_or(0);
-            sec_us = sec * 1_000_000 + frac_us;
+            // Fractional seconds — pad / truncate to 6 digits. Digits
+            // only: any other character may be several bytes long, and
+            // the padding is worked out from the byte length.
+            let frac: String = frac_p
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .take(6)
+                .collect();
+            let frac_us: i64 = format!("{frac:0<6}").parse().unwrap_or(0);
+            sec_us = sec.checked_mul(1_000_000)?.checked_add(frac_us)?;
         } else {
             let sec: i64 = sp.parse().ok()?;
-            sec_us = sec * 1_000_000;
+            sec_us = sec.checked_mul(1_000_000)?;
         }
     }
-    let mut total = h * 3_600_000_000 + m * 60_000_000 + sec_us;
+    let mut total = h
+        .checked_mul(3_600_000_000)?
+        .checked_add(m.checked_mul(60_000_000)?)?
+        .checked_add(sec_us)?;
     // parts[3] (frames) — needs ttp:frameRate. Without one the frame
     // component is dropped (legacy behaviour); with one we add it on.
     if parts.len() >= 4
         && let (Ok(frames), Some(fps)) = (parts[3].parse::<f64>(), ctx.frame_rate)
         && fps > 0.0
     {
-        total += ((frames / fps) * 1_000_000.0) as i64;
+        total = total.saturating_add(((frames / fps) * 1_000_000.0) as i64);
     }
     Some(total)
 }
@@ -1719,6 +1723,11 @@ fn parse_ttml_color_rgb(s: &str) -> Option<(u8, u8, u8)> {
 fn parse_ttml_color_rgba(s: &str) -> Option<(u8, u8, u8, u8)> {
     let s = s.trim();
     if let Some(hex) = s.strip_prefix('#') {
+        // `len()` counts bytes: a multi-byte character would put the slices
+        // below inside it.
+        if !hex.is_ascii() {
+            return None;
+        }
         return match hex.len() {
             3 => Some((
                 u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?,

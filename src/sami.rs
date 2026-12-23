@@ -693,6 +693,11 @@ fn parse_color_rgb(s: &str) -> Option<(u8, u8, u8)> {
 }
 
 fn hex_to_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    // `len()` counts bytes: a multi-byte character would put the slices
+    // below inside it.
+    if !hex.is_ascii() {
+        return None;
+    }
     match hex.len() {
         3 => Some((
             u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?,

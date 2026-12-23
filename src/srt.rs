@@ -493,6 +493,11 @@ fn parse_color(s: &str) -> Option<(u8, u8, u8)> {
 }
 
 fn hex_color(hex: &str) -> Option<(u8, u8, u8)> {
+    // `len()` counts bytes: a multi-byte character would put the slices
+    // below inside it.
+    if !hex.is_ascii() {
+        return None;
+    }
     if hex.len() == 3 {
         let r = u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?;
         let g = u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()?;

@@ -92,6 +92,12 @@ const SEED_STRINGS: &[&str] = &[
     "#J 1.0 3.0 D hi\n",
     "0000 0001 hi\n",
     "position:50% line:90%,end align:center vertical:rl",
+    // Colours one or two digits short of `#RGB` / `#RRGGBB`: injecting a
+    // two-byte character gives them the right length in bytes.
+    "1\n00:00:01,000 --> 00:00:02,000\n<font color=\"#ffff\">a</font><font color=\"#f\">b</font>\n",
+    "WEBVTT\n\nSTYLE\n::cue(.y){color:#ffff;background-color:#f}\n\n00:01.000 --> 00:02.000\nhi\n",
+    "<sami><body><sync start=100><p class=x><font color=\"#ffff\">a</font><font color=\"#f\">b</font></p></sync></body></sami>",
+    "<tt><body><div><p begin=\"00:00:01.123456\" end=\"00:00:02.5\"><span tts:color=\"#ffff\">a</span><span tts:color=\"#f\">b</span></p></div></body></tt>",
     "\\N\\h{\\pos(0,0)}{\\t(0,1,\\frz9)}{\\clip(m 0 0 l 1 1)}{\\fad(1,1)}",
     "é😀€\u{FEFF}\u{0}\u{7}",
 ];

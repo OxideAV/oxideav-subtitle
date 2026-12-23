@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- SRT, WebVTT, SAMI and TTML: a `#` colour holding a multi-byte character
+  is refused instead of panicking
+- TTML: a non-digit in the fraction of a clock time no longer pads the
+  number until memory runs out
+
 ## [0.2.0](https://github.com/OxideAV/oxideav-subtitle/compare/v0.1.5...v0.2.0) - 2026-12-13
 
 ### Other
