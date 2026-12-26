@@ -36,7 +36,7 @@ use crate::ir::{SourceFormat, SubtitleTrack};
 
 /// Centiseconds → microseconds (the IR cue timing unit).
 fn cs_to_us(cs: i64) -> i64 {
-    cs * 10_000
+    cs.saturating_mul(10_000)
 }
 
 /// Microseconds → centiseconds (rounding to the nearest hundredth).

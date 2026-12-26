@@ -85,9 +85,9 @@ pub fn parse(bytes: &[u8]) -> Result<SubtitleTrack> {
             continue;
         }
         let end_frame = if i + 1 < blocks.len() {
-            blocks[i + 1].0.max(*start_frame + 1)
+            blocks[i + 1].0.max(start_frame.saturating_add(1))
         } else {
-            *start_frame + TRAILING_FRAMES
+            start_frame.saturating_add(TRAILING_FRAMES)
         };
         cues.push(SubtitleCue {
             start_us: frame_to_us(*start_frame, fps),
@@ -219,7 +219,7 @@ pub(crate) fn bytes_to_cue(bytes: &[u8]) -> Result<SubtitleCue> {
         }
     }
     let sf = start_frame.ok_or_else(|| Error::invalid("aqtitle: missing start marker"))?;
-    let ef = end_frame.unwrap_or(sf + TRAILING_FRAMES);
+    let ef = end_frame.unwrap_or(sf.saturating_add(TRAILING_FRAMES));
     Ok(SubtitleCue {
         start_us: frame_to_us(sf, DEFAULT_FPS),
         end_us: frame_to_us(ef, DEFAULT_FPS),
@@ -312,9 +312,9 @@ impl Decoder for AqtDecoder {
         let mut cue = bytes_to_cue(&packet.data)?;
         if let Some(pts) = packet.pts {
             let us = packet.time_base.rescale(pts, TimeBase::new(1, 1_000_000));
-            let span = cue.end_us - cue.start_us;
+            let span = cue.end_us.saturating_sub(cue.start_us);
             cue.start_us = us;
-            cue.end_us = us + span;
+            cue.end_us = us.saturating_add(span);
         }
         self.pending.push_back(Frame::Subtitle(cue));
         Ok(())
@@ -361,7 +361,7 @@ impl Encoder for AqtEncoder {
         let mut pkt = Packet::new(0, tb, payload);
         pkt.pts = Some(cue.start_us);
         pkt.dts = Some(cue.start_us);
-        pkt.duration = Some((cue.end_us - cue.start_us).max(0));
+        pkt.duration = Some(cue.end_us.saturating_sub(cue.start_us).max(0));
         pkt.flags.keyframe = true;
         self.pending.push_back(pkt);
         Ok(())

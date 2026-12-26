@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is refused instead of panicking
 - TTML: a non-digit in the fraction of a clock time no longer pads the
   number until memory runs out
+- RealText: a bare attribute value holding `à` (or any character with a
+  0x85 / 0xA0 byte) is no longer cut inside that character
+- ASS: `parse_event`, `parse_style_row` and `parse_format` compare the
+  row keyword on bytes, so a multi-byte character across its end does not
+  panic
+- Every text format: timestamp fields whose sum leaves the `i64` range
+  give no timestamp (or a clamped one) instead of an overflow
+- SAMI: the `<SYNC>` scan no longer lower-cases the rest of the file once
+  per sync point (quadratic on large files)
 
 ## [0.2.0](https://github.com/OxideAV/oxideav-subtitle/compare/v0.1.5...v0.2.0) - 2026-12-13
 

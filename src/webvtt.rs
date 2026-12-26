@@ -1120,12 +1120,10 @@ fn parse_vtt_timestamp(s: &str) -> Option<i64> {
         }
     };
 
-    Some(
-        (h as i64) * 3_600_000_000
-            + (m as i64) * 60_000_000
-            + (sec as i64) * 1_000_000
-            + (ms_val as i64) * 1_000,
-    )
+    // Checked: the hour count has no upper bound in the grammar, and a
+    // large one leaves the `i64` range.
+    let whole = crate::timecalc::hms_to_units(h as i64, m as i64, sec as i64, 1_000_000)?;
+    whole.checked_add((ms_val as i64) * 1_000)
 }
 
 fn format_vtt_ts(us: i64) -> String {

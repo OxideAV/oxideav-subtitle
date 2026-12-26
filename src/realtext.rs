@@ -106,7 +106,7 @@ pub fn parse(bytes: &[u8]) -> Result<SubtitleTrack> {
                             attr_value(tag, "dur").and_then(|v| parse_seconds_ts(&v)),
                         )
                     {
-                        pending_end = Some(s + dur);
+                        pending_end = s.checked_add(dur);
                     }
                 }
                 "window" => {
@@ -219,9 +219,9 @@ impl Decoder for RtDecoder {
         let mut cue = bytes_to_cue(&packet.data)?;
         if let Some(pts) = packet.pts {
             let us = packet.time_base.rescale(pts, TimeBase::new(1, 1_000_000));
-            let span = cue.end_us - cue.start_us;
+            let span = cue.end_us.saturating_sub(cue.start_us);
             cue.start_us = us;
-            cue.end_us = us + span;
+            cue.end_us = us.saturating_add(span);
         }
         self.pending.push_back(Frame::Subtitle(cue));
         Ok(())
@@ -268,7 +268,7 @@ impl Encoder for RtEncoder {
         let mut pkt = Packet::new(0, tb, payload);
         pkt.pts = Some(cue.start_us);
         pkt.dts = Some(cue.start_us);
-        pkt.duration = Some((cue.end_us - cue.start_us).max(0));
+        pkt.duration = Some(cue.end_us.saturating_sub(cue.start_us).max(0));
         pkt.flags.keyframe = true;
         self.pending.push_back(pkt);
         Ok(())
@@ -430,8 +430,11 @@ fn attr_value(tag: &str, name: &str) -> Option<String> {
     let bytes = tag.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        // Skip whitespace.
-        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        // Skip whitespace. ASCII only, here and below: a byte of a
+        // multi-byte character read as a `char` can pass for whitespace
+        // (0xA0 in `à` is U+00A0), and a value cut there is not on a
+        // character boundary.
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         // Read a key (alphanumerics + `-`).
@@ -452,7 +455,7 @@ fn attr_value(tag: &str, name: &str) -> Option<String> {
         let key = &tag[key_start..i];
         let key_lc = key.to_ascii_lowercase();
         // Skip `=`?
-        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= bytes.len() || bytes[i] != b'=' {
@@ -460,7 +463,7 @@ fn attr_value(tag: &str, name: &str) -> Option<String> {
             continue;
         }
         i += 1;
-        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         // Read the value.
@@ -476,8 +479,8 @@ fn attr_value(tag: &str, name: &str) -> Option<String> {
             let val_start = i;
             let mut j = val_start;
             while j < bytes.len() {
-                let c = bytes[j] as char;
-                if c.is_whitespace() || c == '>' || c == '/' {
+                let c = bytes[j];
+                if c.is_ascii_whitespace() || c == b'>' || c == b'/' {
                     break;
                 }
                 j += 1;
@@ -589,9 +592,9 @@ fn parse_seconds_ts(s: &str) -> Option<i64> {
             ),
             _ => return None,
         };
-        let base = (h * 3600 + m * 60 + sec) * 1_000_000;
+        let base = crate::timecalc::hms_to_units(h, m, sec, 1_000_000)?;
         let frac_us = parse_fraction_us(frac);
-        return Some(base + frac_us);
+        return base.checked_add(frac_us);
     }
     let f: f64 = s.parse().ok()?;
     Some((f * 1_000_000.0).round() as i64)
@@ -649,7 +652,7 @@ pub(crate) fn bytes_to_cue(bytes: &[u8]) -> Result<SubtitleCue> {
         .or_else(|| {
             attr_value(tag, "dur")
                 .and_then(|v| parse_seconds_ts(&v))
-                .map(|dur| begin + dur)
+                .and_then(|dur| begin.checked_add(dur))
         })
         .ok_or_else(|| Error::invalid("RealText: <time> missing end/dur"))?;
     let body = &text[t_start + t_end_rel + 1..];

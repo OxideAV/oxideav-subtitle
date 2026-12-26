@@ -111,8 +111,10 @@ pub fn parse(bytes: &[u8]) -> Result<SubtitleTrack> {
             }
         };
 
-        let start_us = cursor_us + rel_start_us;
-        let end_us = start_us + duration_us;
+        // Saturating: a huge (but finite) number of seconds is already
+        // `i64::MAX` microseconds.
+        let start_us = cursor_us.saturating_add(rel_start_us);
+        let end_us = start_us.saturating_add(duration_us);
         cursor_us = start_us;
         i += 1;
 
@@ -165,7 +167,7 @@ pub fn write(track: &SubtitleTrack) -> Result<Vec<u8>> {
     let mut cursor_us: i64 = 0;
     for cue in &track.cues {
         let rel = cue.start_us - cursor_us;
-        let dur = (cue.end_us - cue.start_us).max(0);
+        let dur = cue.end_us.saturating_sub(cue.start_us).max(0);
         cursor_us = cue.start_us;
         out.push_str(&format!("{} {}\n", fmt_secs(rel), fmt_secs(dur)));
         let body = render_body(&cue.segments);
@@ -254,7 +256,7 @@ pub fn make_encoder(params: &CodecParameters) -> Result<Box<dyn Encoder>> {
 //   text line 2
 
 pub(crate) fn cue_to_bytes(cue: &SubtitleCue) -> Vec<u8> {
-    let dur = (cue.end_us - cue.start_us).max(0);
+    let dur = cue.end_us.saturating_sub(cue.start_us).max(0);
     let mut s = format!("{} {}\n", fmt_secs(cue.start_us), fmt_secs(dur));
     s.push_str(&render_body(&cue.segments));
     s.into_bytes()
@@ -273,7 +275,7 @@ pub(crate) fn bytes_to_cue(bytes: &[u8]) -> Result<SubtitleCue> {
     let (start, dur) =
         parse_timing(lines[i].trim()).ok_or_else(|| Error::invalid("mpsub: bad timing"))?;
     let start_us = seconds_to_us(start);
-    let end_us = start_us + seconds_to_us(dur);
+    let end_us = start_us.saturating_add(seconds_to_us(dur));
     let body: Vec<&str> = lines[i + 1..]
         .iter()
         .take_while(|l| !l.trim().is_empty())
@@ -404,9 +406,9 @@ impl Decoder for MpsubDecoder {
         let mut cue = bytes_to_cue(&packet.data)?;
         if let Some(pts) = packet.pts {
             let us = packet.time_base.rescale(pts, TimeBase::new(1, 1_000_000));
-            let span = cue.end_us - cue.start_us;
+            let span = cue.end_us.saturating_sub(cue.start_us);
             cue.start_us = us;
-            cue.end_us = us + span;
+            cue.end_us = us.saturating_add(span);
         }
         self.pending.push_back(Frame::Subtitle(cue));
         Ok(())
@@ -453,7 +455,7 @@ impl Encoder for MpsubEncoder {
         let mut pkt = Packet::new(0, tb, payload);
         pkt.pts = Some(cue.start_us);
         pkt.dts = Some(cue.start_us);
-        pkt.duration = Some((cue.end_us - cue.start_us).max(0));
+        pkt.duration = Some(cue.end_us.saturating_sub(cue.start_us).max(0));
         pkt.flags.keyframe = true;
         self.pending.push_back(pkt);
         Ok(())

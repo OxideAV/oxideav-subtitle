@@ -629,7 +629,7 @@ fn collect_cues(
                     let begin = attr(e, "begin")
                         .and_then(|v| parse_ttml_time(&v, ctx))
                         .unwrap_or(0);
-                    let div_begin = ref_begin + begin;
+                    let div_begin = ref_begin.saturating_add(begin);
                     let div_seq = is_seq_container(e);
                     let div_ws = resolve_ws(e, container_ws);
                     let child_end =
@@ -639,7 +639,7 @@ fn collect_cues(
                     // duration is the span of the children.
                     let dur_attr = attr(e, "dur").and_then(|v| parse_ttml_time(&v, ctx));
                     let div_end = match dur_attr {
-                        Some(d) => div_begin + d,
+                        Some(d) => div_begin.saturating_add(d),
                         None => child_end,
                     };
                     if div_end > max_end {
@@ -653,13 +653,13 @@ fn collect_cues(
                         .unwrap_or(0);
                     let end_attr = attr(e, "end").and_then(|v| parse_ttml_time(&v, ctx));
                     let dur_attr = attr(e, "dur").and_then(|v| parse_ttml_time(&v, ctx));
-                    let start_us = ref_begin + begin;
+                    let start_us = ref_begin.saturating_add(begin);
                     let end_us = if let Some(e_us) = end_attr {
                         // `end` is relative to the same syncbase as
                         // `begin` (the reference begin), not absolute.
-                        ref_begin + e_us
+                        ref_begin.saturating_add(e_us)
                     } else if let Some(d) = dur_attr {
-                        start_us + d
+                        start_us.saturating_add(d)
                     } else {
                         start_us
                     };
@@ -845,7 +845,7 @@ fn collect_segments_inner(
                         // A `begin` on the span shifts the reveal time and
                         // becomes the syncbase for any nested timed spans.
                         let span_begin = attr(e, "begin").and_then(|v| parse_ttml_time(&v, ctx));
-                        let inner_base = span_base_us + span_begin.unwrap_or(0);
+                        let inner_base = span_base_us.saturating_add(span_begin.unwrap_or(0));
                         // §8.2.10: a span may override the inherited
                         // whitespace mode for its own subtree.
                         let span_ws = resolve_ws(e, ws);
@@ -860,7 +860,7 @@ fn collect_segments_inner(
                             // Emit a reveal marker at the absolute begin so
                             // a renderer can stagger the span's appearance.
                             out.push(Segment::Timestamp {
-                                offset_us: span_base_us + b,
+                                offset_us: span_base_us.saturating_add(b),
                             });
                         }
                         out.push(wrap_with_style(e, children));
@@ -1594,7 +1594,7 @@ pub(crate) fn bytes_to_cue(bytes: &[u8]) -> Result<SubtitleCue> {
         .or_else(|| {
             attr(p, "dur")
                 .and_then(|v| parse_ttml_time(&v, &ctx))
-                .map(|d| start_us + d)
+                .map(|d| start_us.saturating_add(d))
         })
         .unwrap_or(start_us);
     let style_ref = attr(p, "style");

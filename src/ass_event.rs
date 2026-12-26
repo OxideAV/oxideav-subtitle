@@ -300,7 +300,8 @@ pub fn parse_time(s: &str) -> Option<CentiSec> {
         let v: i64 = cc.parse().ok()?;
         if cc.len() == 1 { v * 10 } else { v }
     };
-    Some(((h * 3600 + m * 60 + sec) * 100) + centi)
+    let whole = crate::timecalc::hms_to_units(h, m, sec, 100)?;
+    whole.checked_add(centi)
 }
 
 /// Emit centiseconds as the canonical ASS `H:MM:SS.cc` timestamp (single
@@ -319,7 +320,12 @@ pub fn fmt_time(cs: CentiSec) -> String {
 /// Strip a leading `Keyword:` token (case-insensitive). Returns the body
 /// trimmed of leading whitespace, or `None` if the keyword is absent.
 fn strip_kw<'a>(t: &'a str, keyword: &str) -> Option<&'a str> {
-    if t.len() >= keyword.len() && t[..keyword.len()].eq_ignore_ascii_case(keyword) {
+    // Compare bytes: `t[..keyword.len()]` would panic when that offset is
+    // inside a multi-byte character. A match means the prefix is ASCII, so
+    // the slice below is on a character boundary.
+    if t.len() >= keyword.len()
+        && t.as_bytes()[..keyword.len()].eq_ignore_ascii_case(keyword.as_bytes())
+    {
         let rest = t[keyword.len()..].trim_start();
         return rest.strip_prefix(':').map(|r| r.trim_start());
     }

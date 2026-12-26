@@ -234,9 +234,9 @@ impl Decoder for JacosubDecoder {
         let mut cue = bytes_to_cue(&packet.data)?;
         if let Some(pts) = packet.pts {
             let us = packet.time_base.rescale(pts, TimeBase::new(1, 1_000_000));
-            let span = cue.end_us - cue.start_us;
+            let span = cue.end_us.saturating_sub(cue.start_us);
             cue.start_us = us;
-            cue.end_us = us + span;
+            cue.end_us = us.saturating_add(span);
         }
         self.pending.push_back(Frame::Subtitle(cue));
         Ok(())
@@ -290,7 +290,7 @@ impl Encoder for JacosubEncoder {
         let mut pkt = Packet::new(0, tb, payload);
         pkt.pts = Some(cue.start_us);
         pkt.dts = Some(cue.start_us);
-        pkt.duration = Some((cue.end_us - cue.start_us).max(0));
+        pkt.duration = Some(cue.end_us.saturating_sub(cue.start_us).max(0));
         pkt.flags.keyframe = true;
         self.pending.push_back(pkt);
         Ok(())
@@ -370,8 +370,10 @@ fn parse_cue_line(line: &str, timeres: u32, shift_units: i64) -> Option<Subtitle
 
     // Apply global SHIFT (in TIMERES units).
     let sec_per_unit_us = 1_000_000i64 / timeres as i64;
-    let start_us = (start_units + shift_units) * sec_per_unit_us;
-    let end_us = (end_units + shift_units) * sec_per_unit_us;
+    let start_shifted = start_units.checked_add(shift_units)?;
+    let end_shifted = end_units.checked_add(shift_units)?;
+    let start_us = start_shifted.checked_mul(sec_per_unit_us)?;
+    let end_us = end_shifted.checked_mul(sec_per_unit_us)?;
 
     // The remainder may start with a directive (D, I, T, ...). `D` = dialogue
     // (default); everything we don't explicitly recognise is also treated as
@@ -434,8 +436,8 @@ fn parse_jss_timestamp(s: &str, timeres: u32) -> Option<i64> {
     } else {
         frac.parse::<i64>().ok()?
     };
-    let total_seconds = h * 3600 + m * 60 + sec;
-    Some(total_seconds * timeres as i64 + frac_units)
+    let whole = crate::timecalc::hms_to_units(h, m, sec, timeres as i64)?;
+    whole.checked_add(frac_units)
 }
 
 fn format_ts(us: i64, timeres: u32) -> String {
