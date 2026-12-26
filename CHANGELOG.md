@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/OxideAV/oxideav-subtitle/compare/v0.2.0...v0.2.1) - 2026-12-26
+
+### Fixed
+
+- fixup for #11: same bug class in the other parsers (char boundaries, overflowing timestamps, SAMI scan)
+
+### Other
+
+- Do not panic or run away on non-ASCII colours and fractions
+
 ### Fixed
 
 - SRT, WebVTT, SAMI and TTML: a `#` colour holding a multi-byte character
