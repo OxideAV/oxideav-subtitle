@@ -244,8 +244,13 @@ fn strip_keyword<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
         return None;
     }
     if let Some(rest) = t.strip_prefix(keyword).or_else(|| {
-        // Case-insensitive prefix check.
-        if t.len() >= keyword.len() && t[..keyword.len()].eq_ignore_ascii_case(keyword) {
+        // Case-insensitive prefix check, on bytes: `t[..keyword.len()]`
+        // would panic when that offset is inside a multi-byte character.
+        // A match means the prefix is ASCII, so the slice below is on a
+        // character boundary.
+        if t.len() >= keyword.len()
+            && t.as_bytes()[..keyword.len()].eq_ignore_ascii_case(keyword.as_bytes())
+        {
             Some(&t[keyword.len()..])
         } else {
             None

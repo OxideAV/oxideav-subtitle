@@ -136,7 +136,7 @@ pub fn make_rendered_decoder_with_face(
 fn render_cue_to_video_frame(cue: &SubtitleCue, comp: &Compositor) -> VideoFrame {
     let rgba = comp.render(cue);
     let stride = comp.width as usize * 4;
-    let duration = (cue.end_us - cue.start_us).max(0);
+    let duration = cue.end_us.saturating_sub(cue.start_us).max(0);
     let _ = duration; // duration is currently carried on packets, not frames.
     VideoFrame {
         pts: Some(cue.start_us),

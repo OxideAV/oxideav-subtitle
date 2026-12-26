@@ -51,9 +51,9 @@ pub fn parse(bytes: &[u8]) -> Result<SubtitleTrack> {
     for i in 0..raw_cues.len() {
         let (start_us, body) = raw_cues[i].clone();
         let end_us = if i + 1 < raw_cues.len() {
-            raw_cues[i + 1].0.max(start_us + 1)
+            raw_cues[i + 1].0.max(start_us.saturating_add(1))
         } else {
-            start_us + TRAILING_CUE_US
+            start_us.saturating_add(TRAILING_CUE_US)
         };
         cues.push(SubtitleCue {
             start_us,
@@ -164,7 +164,7 @@ pub(crate) fn bytes_to_cue(bytes: &[u8]) -> Result<SubtitleCue> {
         parse_line(line).ok_or_else(|| Error::invalid("vplayer: bad cue line"))?;
     Ok(SubtitleCue {
         start_us,
-        end_us: start_us + TRAILING_CUE_US,
+        end_us: start_us.saturating_add(TRAILING_CUE_US),
         style_ref: None,
         positioning: None,
         segments: body_to_segments(body),
@@ -203,7 +203,7 @@ fn parse_line(line: &str) -> Option<(i64, &str)> {
     if m >= 60 || s >= 60 {
         return None;
     }
-    let us = (h as i64) * 3_600_000_000 + (m as i64) * 60_000_000 + (s as i64) * 1_000_000;
+    let us = crate::timecalc::hms_to_units(h as i64, m as i64, s as i64, 1_000_000)?;
     Some((us, body))
 }
 
@@ -270,15 +270,15 @@ impl Decoder for VPlayerDecoder {
         let mut cue = bytes_to_cue(&packet.data)?;
         if let Some(pts) = packet.pts {
             let us = packet.time_base.rescale(pts, TimeBase::new(1, 1_000_000));
-            let span = cue.end_us - cue.start_us;
+            let span = cue.end_us.saturating_sub(cue.start_us);
             cue.start_us = us;
-            cue.end_us = us + span;
+            cue.end_us = us.saturating_add(span);
         }
         // Prefer the packet duration when available — VPlayer's on-wire
         // shape has no end time.
         if let Some(dur) = packet.duration {
             let dur_us = packet.time_base.rescale(dur, TimeBase::new(1, 1_000_000));
-            cue.end_us = cue.start_us + dur_us;
+            cue.end_us = cue.start_us.saturating_add(dur_us);
         }
         self.pending.push_back(Frame::Subtitle(cue));
         Ok(())
@@ -325,7 +325,7 @@ impl Encoder for VPlayerEncoder {
         let mut pkt = Packet::new(0, tb, payload);
         pkt.pts = Some(cue.start_us);
         pkt.dts = Some(cue.start_us);
-        pkt.duration = Some((cue.end_us - cue.start_us).max(0));
+        pkt.duration = Some(cue.end_us.saturating_sub(cue.start_us).max(0));
         pkt.flags.keyframe = true;
         self.pending.push_back(pkt);
         Ok(())

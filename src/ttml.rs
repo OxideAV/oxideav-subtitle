@@ -629,7 +629,7 @@ fn collect_cues(
                     let begin = attr(e, "begin")
                         .and_then(|v| parse_ttml_time(&v, ctx))
                         .unwrap_or(0);
-                    let div_begin = ref_begin + begin;
+                    let div_begin = ref_begin.saturating_add(begin);
                     let div_seq = is_seq_container(e);
                     let div_ws = resolve_ws(e, container_ws);
                     let child_end =
@@ -639,7 +639,7 @@ fn collect_cues(
                     // duration is the span of the children.
                     let dur_attr = attr(e, "dur").and_then(|v| parse_ttml_time(&v, ctx));
                     let div_end = match dur_attr {
-                        Some(d) => div_begin + d,
+                        Some(d) => div_begin.saturating_add(d),
                         None => child_end,
                     };
                     if div_end > max_end {
@@ -653,13 +653,13 @@ fn collect_cues(
                         .unwrap_or(0);
                     let end_attr = attr(e, "end").and_then(|v| parse_ttml_time(&v, ctx));
                     let dur_attr = attr(e, "dur").and_then(|v| parse_ttml_time(&v, ctx));
-                    let start_us = ref_begin + begin;
+                    let start_us = ref_begin.saturating_add(begin);
                     let end_us = if let Some(e_us) = end_attr {
                         // `end` is relative to the same syncbase as
                         // `begin` (the reference begin), not absolute.
-                        ref_begin + e_us
+                        ref_begin.saturating_add(e_us)
                     } else if let Some(d) = dur_attr {
-                        start_us + d
+                        start_us.saturating_add(d)
                     } else {
                         start_us
                     };
@@ -845,7 +845,7 @@ fn collect_segments_inner(
                         // A `begin` on the span shifts the reveal time and
                         // becomes the syncbase for any nested timed spans.
                         let span_begin = attr(e, "begin").and_then(|v| parse_ttml_time(&v, ctx));
-                        let inner_base = span_base_us + span_begin.unwrap_or(0);
+                        let inner_base = span_base_us.saturating_add(span_begin.unwrap_or(0));
                         // §8.2.10: a span may override the inherited
                         // whitespace mode for its own subtree.
                         let span_ws = resolve_ws(e, ws);
@@ -860,7 +860,7 @@ fn collect_segments_inner(
                             // Emit a reveal marker at the absolute begin so
                             // a renderer can stagger the span's appearance.
                             out.push(Segment::Timestamp {
-                                offset_us: span_base_us + b,
+                                offset_us: span_base_us.saturating_add(b),
                             });
                         }
                         out.push(wrap_with_style(e, children));
@@ -1594,7 +1594,7 @@ pub(crate) fn bytes_to_cue(bytes: &[u8]) -> Result<SubtitleCue> {
         .or_else(|| {
             attr(p, "dur")
                 .and_then(|v| parse_ttml_time(&v, &ctx))
-                .map(|d| start_us + d)
+                .map(|d| start_us.saturating_add(d))
         })
         .unwrap_or(start_us);
     let style_ref = attr(p, "style");
@@ -1672,28 +1672,32 @@ fn parse_ttml_time(s: &str, ctx: &TimingCtx) -> Option<i64> {
         let sp = parts[2];
         if let Some((int_p, frac_p)) = sp.split_once('.') {
             let sec: i64 = int_p.parse().ok()?;
-            // Fractional seconds — pad / truncate to 6 digits.
-            let frac: String = frac_p.chars().take(6).collect();
-            let pad_len = 6 - frac.len();
-            let mut pad = String::new();
-            for _ in 0..pad_len {
-                pad.push('0');
-            }
-            let frac_us: i64 = (frac + &pad).parse().unwrap_or(0);
-            sec_us = sec * 1_000_000 + frac_us;
+            // Fractional seconds — pad / truncate to 6 digits. Digits
+            // only: any other character may be several bytes long, and
+            // the padding is worked out from the byte length.
+            let frac: String = frac_p
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .take(6)
+                .collect();
+            let frac_us: i64 = format!("{frac:0<6}").parse().unwrap_or(0);
+            sec_us = sec.checked_mul(1_000_000)?.checked_add(frac_us)?;
         } else {
             let sec: i64 = sp.parse().ok()?;
-            sec_us = sec * 1_000_000;
+            sec_us = sec.checked_mul(1_000_000)?;
         }
     }
-    let mut total = h * 3_600_000_000 + m * 60_000_000 + sec_us;
+    let mut total = h
+        .checked_mul(3_600_000_000)?
+        .checked_add(m.checked_mul(60_000_000)?)?
+        .checked_add(sec_us)?;
     // parts[3] (frames) — needs ttp:frameRate. Without one the frame
     // component is dropped (legacy behaviour); with one we add it on.
     if parts.len() >= 4
         && let (Ok(frames), Some(fps)) = (parts[3].parse::<f64>(), ctx.frame_rate)
         && fps > 0.0
     {
-        total += ((frames / fps) * 1_000_000.0) as i64;
+        total = total.saturating_add(((frames / fps) * 1_000_000.0) as i64);
     }
     Some(total)
 }
@@ -1719,6 +1723,11 @@ fn parse_ttml_color_rgb(s: &str) -> Option<(u8, u8, u8)> {
 fn parse_ttml_color_rgba(s: &str) -> Option<(u8, u8, u8, u8)> {
     let s = s.trim();
     if let Some(hex) = s.strip_prefix('#') {
+        // `len()` counts bytes: a multi-byte character would put the slices
+        // below inside it.
+        if !hex.is_ascii() {
+            return None;
+        }
         return match hex.len() {
             3 => Some((
                 u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?,

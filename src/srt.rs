@@ -249,11 +249,10 @@ fn parse_srt_timestamp(s: &str) -> Option<i64> {
     let (h, m, sec) = split_hms(hms)?;
     // Milliseconds field is exactly the portion after the decimal/comma.
     let ms_val: u32 = ms.parse().ok()?;
-    let micros = (h as i64) * 3_600_000_000
-        + (m as i64) * 60_000_000
-        + (sec as i64) * 1_000_000
-        + (ms_val as i64) * 1_000;
-    Some(micros)
+    // Checked: the fields are `u32`s from the file, and a large hour
+    // count leaves the `i64` range.
+    let whole = crate::timecalc::hms_to_units(h as i64, m as i64, sec as i64, 1_000_000)?;
+    whole.checked_add((ms_val as i64) * 1_000)
 }
 
 fn split_hms_ms(s: &str) -> Option<(&str, &str)> {
@@ -493,6 +492,11 @@ fn parse_color(s: &str) -> Option<(u8, u8, u8)> {
 }
 
 fn hex_color(hex: &str) -> Option<(u8, u8, u8)> {
+    // `len()` counts bytes: a multi-byte character would put the slices
+    // below inside it.
+    if !hex.is_ascii() {
+        return None;
+    }
     if hex.len() == 3 {
         let r = u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?;
         let g = u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()?;

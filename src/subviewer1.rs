@@ -127,7 +127,7 @@ pub fn parse(bytes: &[u8]) -> Result<SubtitleTrack> {
         let next = cues.get(idx + 1).map(|c| c.start_us);
         cues[idx].end_us = match next {
             Some(ns) => ns,
-            None => cues[idx].start_us + DEFAULT_TRAIL_US,
+            None => cues[idx].start_us.saturating_add(DEFAULT_TRAIL_US),
         };
     }
 
@@ -212,9 +212,9 @@ impl Decoder for SvDecoder {
         let mut cue = bytes_to_cue(&packet.data)?;
         if let Some(pts) = packet.pts {
             let us = packet.time_base.rescale(pts, TimeBase::new(1, 1_000_000));
-            let span = cue.end_us - cue.start_us;
+            let span = cue.end_us.saturating_sub(cue.start_us);
             cue.start_us = us;
-            cue.end_us = us + span;
+            cue.end_us = us.saturating_add(span);
         }
         self.pending.push_back(Frame::Subtitle(cue));
         Ok(())
@@ -265,7 +265,7 @@ impl Encoder for SvEncoder {
         let mut pkt = Packet::new(0, tb, payload);
         pkt.pts = Some(cue.start_us);
         pkt.dts = Some(cue.start_us);
-        pkt.duration = Some((cue.end_us - cue.start_us).max(0));
+        pkt.duration = Some(cue.end_us.saturating_sub(cue.start_us).max(0));
         pkt.flags.keyframe = true;
         self.pending.push_back(pkt);
         Ok(())
@@ -330,9 +330,9 @@ fn parse_timestamp(s: &str) -> Option<i64> {
     let h: i64 = parts[0].parse().ok()?;
     let m: i64 = parts[1].parse().ok()?;
     let sec: i64 = parts[2].parse().ok()?;
-    let mut total = (h * 3600 + m * 60 + sec) * 1_000_000;
+    let mut total = crate::timecalc::hms_to_units(h, m, sec, 1_000_000)?;
     if !frac.is_empty() {
-        total += parse_fraction_us(frac);
+        total = total.checked_add(parse_fraction_us(frac))?;
     }
     Some(total)
 }
@@ -472,7 +472,7 @@ pub(crate) fn bytes_to_cue(bytes: &[u8]) -> Result<SubtitleCue> {
     let segments = parse_body(&body);
     Ok(SubtitleCue {
         start_us: start,
-        end_us: start + DEFAULT_TRAIL_US,
+        end_us: start.saturating_add(DEFAULT_TRAIL_US),
         style_ref: None,
         positioning: None,
         segments,

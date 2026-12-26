@@ -63,16 +63,17 @@ pub fn parse(bytes: &[u8]) -> Result<SubtitleTrack> {
     let mut syncs: Vec<(i64, usize)> = Vec::new();
     let mut i = 0usize;
     while i < text.len() {
-        let slice = &text[i..];
-        let lc_slice = slice.to_ascii_lowercase();
-        if let Some(idx) = lc_slice.find("<sync") {
+        // `lc` is `text` lower-cased in ASCII only, so byte offsets agree.
+        // (Lower-casing the rest of the file here, once per `<SYNC>`,
+        // made the scan quadratic.)
+        if let Some(idx) = lc[i..].find("<sync") {
             let abs = i + idx;
             // Find closing '>'.
             if let Some(close_rel) = text[abs..].find('>') {
                 let tag = &text[abs..abs + close_rel];
                 if let Some(ms) = parse_sync_start(tag) {
                     let body_start = abs + close_rel + 1;
-                    syncs.push((ms * 1_000, body_start));
+                    syncs.push((ms.saturating_mul(1_000), body_start));
                 }
                 i = abs + close_rel + 1;
                 continue;
@@ -93,12 +94,7 @@ pub fn parse(bytes: &[u8]) -> Result<SubtitleTrack> {
             // Go up to just before the next `<SYNC`.
             let next_start = syncs[idx + 1].1;
             // Walk back to the `<SYNC` itself.
-            let slice = &text[..next_start];
-
-            slice
-                .to_ascii_lowercase()
-                .rfind("<sync")
-                .unwrap_or(slice.len())
+            lc[..next_start].rfind("<sync").unwrap_or(next_start)
         } else {
             text.len()
         };
@@ -121,7 +117,7 @@ pub fn parse(bytes: &[u8]) -> Result<SubtitleTrack> {
         }
         let (class_name, segments) = parse_inline_sami(body);
         // Close the previous cue, if any, at this new start.
-        let mut end_us = start_us + DEFAULT_DUR_US;
+        let mut end_us = start_us.saturating_add(DEFAULT_DUR_US);
         if let Some(last) = track.cues.last_mut()
             && (last.end_us == 0 || last.end_us > start_us)
         {
@@ -252,10 +248,10 @@ pub(crate) fn bytes_to_cue(bytes: &[u8]) -> oxideav_core::Result<SubtitleCue> {
         .ok_or_else(|| oxideav_core::Error::invalid("SAMI cue: missing Start attribute"))?;
     let inner = extract_p_content(&text).unwrap_or_default();
     let (class_name, segments) = parse_inline_sami(&inner);
-    let start_us = start_ms as i64 * 1_000;
+    let start_us = (start_ms as i64).saturating_mul(1_000);
     Ok(SubtitleCue {
         start_us,
-        end_us: start_us + 4_000_000,
+        end_us: start_us.saturating_add(4_000_000),
         style_ref: class_name,
         positioning: None,
         segments,
@@ -693,6 +689,11 @@ fn parse_color_rgb(s: &str) -> Option<(u8, u8, u8)> {
 }
 
 fn hex_to_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    // `len()` counts bytes: a multi-byte character would put the slices
+    // below inside it.
+    if !hex.is_ascii() {
+        return None;
+    }
     match hex.len() {
         3 => Some((
             u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?,

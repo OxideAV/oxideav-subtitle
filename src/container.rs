@@ -296,7 +296,7 @@ impl TextSubtitleDemuxer {
             let mut pkt = Packet::new(0, time_base, payload);
             pkt.pts = Some(cue.start_us);
             pkt.dts = Some(cue.start_us);
-            pkt.duration = Some((cue.end_us - cue.start_us).max(0));
+            pkt.duration = Some(cue.end_us.saturating_sub(cue.start_us).max(0));
             pkt.flags.keyframe = true;
             packets.push_back(pkt);
         }

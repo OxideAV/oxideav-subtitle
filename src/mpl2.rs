@@ -251,7 +251,7 @@ fn append_flat(
 // ---------------------------------------------------------------------------
 
 fn ds_to_us(ds: i64) -> i64 {
-    ds * 100_000
+    ds.saturating_mul(100_000)
 }
 
 fn us_to_ds(us: i64) -> i64 {
@@ -274,9 +274,9 @@ impl Decoder for Mpl2Decoder {
         let mut cue = bytes_to_cue(&packet.data)?;
         if let Some(pts) = packet.pts {
             let us = packet.time_base.rescale(pts, TimeBase::new(1, 1_000_000));
-            let span = cue.end_us - cue.start_us;
+            let span = cue.end_us.saturating_sub(cue.start_us);
             cue.start_us = us;
-            cue.end_us = us + span;
+            cue.end_us = us.saturating_add(span);
         }
         self.pending.push_back(Frame::Subtitle(cue));
         Ok(())
@@ -323,7 +323,7 @@ impl Encoder for Mpl2Encoder {
         let mut pkt = Packet::new(0, tb, payload);
         pkt.pts = Some(cue.start_us);
         pkt.dts = Some(cue.start_us);
-        pkt.duration = Some((cue.end_us - cue.start_us).max(0));
+        pkt.duration = Some(cue.end_us.saturating_sub(cue.start_us).max(0));
         pkt.flags.keyframe = true;
         self.pending.push_back(pkt);
         Ok(())

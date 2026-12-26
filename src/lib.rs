@@ -77,6 +77,7 @@ pub mod sami;
 pub mod srt;
 pub mod subviewer1;
 pub mod subviewer2;
+pub(crate) mod timecalc;
 pub mod transform;
 pub mod ttml;
 pub mod vplayer;
