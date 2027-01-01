@@ -1,7 +1,4 @@
 //! EBU STL binary parser + writer round-trip.
-//!
-//! Targets the public `oxideav_subtitle::ebu_stl` module — available
-//! once the caller adds `pub mod ebu_stl;` to `lib.rs`.
 
 use oxideav_core::Segment;
 use oxideav_subtitle::ebu_stl::{self, GSI_SIZE, TTI_SIZE};
@@ -283,4 +280,84 @@ fn comment_flag_row_survives_parse_write_parse() {
         .iter()
         .any(|(k, _)| k.starts_with("ebu_tti.comment.0."));
     assert!(has_comment, "comment metadata preserved on second parse");
+}
+
+fn long_caption(segments: Vec<Segment>) -> oxideav_subtitle::SubtitleTrack {
+    let mut track = oxideav_subtitle::SubtitleTrack::default();
+    track.cues.push(oxideav_core::SubtitleCue {
+        start_us: 1_000_000,
+        end_us: 4_000_000,
+        segments,
+        ..Default::default()
+    });
+    track
+}
+
+#[test]
+fn extension_rows_have_one_terminator_and_one_subtitle_number() {
+    use oxideav_subtitle::ir::plain_text;
+    for len in [1, 111, 112, 113, 223, 224, 225, 241 * 112 - 1] {
+        let text = "Q".repeat(len);
+        let track = long_caption(vec![Segment::Text(text.clone())]);
+        let data = ebu_stl::write(&track).unwrap();
+        let count = 1 + len / 112;
+        assert_eq!(&data[238..243], format!("{count:05}").as_bytes());
+        assert_eq!(&data[243..248], b"00001");
+        assert_eq!(data.len(), GSI_SIZE + count * TTI_SIZE);
+        let rows = data[GSI_SIZE..].as_chunks::<TTI_SIZE>().0;
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row[..3], rows[0][..3]);
+            assert_eq!(row[3], if i == count - 1 { 0xff } else { i as u8 });
+        }
+        assert_eq!(data.last(), Some(&0x8f));
+        let back = ebu_stl::parse(&data).unwrap();
+        assert_eq!(back.cues.len(), 1);
+        assert_eq!(plain_text(&back.cues[0].segments), text);
+        assert_eq!(ebu_stl::write(&back).unwrap(), data);
+    }
+    let oversized = long_caption(vec![Segment::Text("Q".repeat(241 * 112))]);
+    assert!(ebu_stl::write(&oversized).is_err());
+}
+
+#[test]
+fn extension_timing_and_style_come_from_first_record_and_user_data_is_inert() {
+    let text = "I".repeat(150);
+    let track = long_caption(vec![Segment::Italic(vec![Segment::Text(text.clone())])]);
+    let mut bytes = ebu_stl::write(&track).unwrap();
+    let end = GSI_SIZE + TTI_SIZE;
+    bytes[end + 4..end + 16].fill(0xff);
+    let mut extra = [0u8; TTI_SIZE];
+    extra[3] = 0xfe;
+    extra[16..20].copy_from_slice(b"skip");
+    bytes.splice(end..end, extra);
+    bytes[238..243].copy_from_slice(b"00003");
+    let back = ebu_stl::parse(&bytes).unwrap();
+    assert_eq!(back.cues.len(), 1);
+    let cue = &back.cues[0];
+    assert_eq!((cue.start_us, cue.end_us), (1_000_000, 4_000_000));
+    let [Segment::Italic(children)] = cue.segments.as_slice() else {
+        panic!("style split")
+    };
+    assert_eq!(oxideav_subtitle::ir::plain_text(children), text);
+}
+
+#[test]
+fn packet_codec_retains_multiblock_text_and_rejects_incomplete_records() {
+    use oxideav_core::{CodecId, CodecParameters, Frame};
+    let params = CodecParameters::subtitle(CodecId::new("ebu_stl"));
+    let mut enc = ebu_stl::make_encoder(&params).unwrap();
+    let mut dec = ebu_stl::make_decoder(&params).unwrap();
+    let text = "caption ".repeat(45) + "end";
+    let mut track = long_caption(vec![Segment::Text(text.clone())]);
+    enc.send_frame(&Frame::Subtitle(track.cues.remove(0)))
+        .unwrap();
+    let mut packet = enc.receive_packet().unwrap();
+    assert_eq!(packet.data.len(), 4 * TTI_SIZE);
+    dec.send_packet(&packet).unwrap();
+    let Frame::Subtitle(cue) = dec.receive_frame().unwrap() else {
+        panic!()
+    };
+    assert_eq!(oxideav_subtitle::ir::plain_text(&cue.segments), text);
+    packet.data.pop();
+    assert!(dec.send_packet(&packet).is_err());
 }

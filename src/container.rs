@@ -103,8 +103,8 @@ fn open_srt(input: Box<dyn ReadSeek>, _codecs: &dyn CodecResolver) -> Result<Box
         "srt",
         SRT_CODEC_ID,
         &track,
-        &|_, c| srt::cue_to_bytes(c),
-    )))
+        &|_, c| Ok(srt::cue_to_bytes(c)),
+    )?))
 }
 
 fn open_webvtt(input: Box<dyn ReadSeek>, _codecs: &dyn CodecResolver) -> Result<Box<dyn Demuxer>> {
@@ -115,8 +115,8 @@ fn open_webvtt(input: Box<dyn ReadSeek>, _codecs: &dyn CodecResolver) -> Result<
         "webvtt",
         WEBVTT_CODEC_ID,
         &track,
-        &|idx, c| fields.get(idx).copied().unwrap_or_default().packet(c),
-    )))
+        &|idx, c| Ok(fields.get(idx).copied().unwrap_or_default().packet(c)),
+    )?))
 }
 
 fn mux_srt(out: Box<dyn WriteSeek>, streams: &[StreamInfo]) -> Result<Box<dyn Muxer>> {
@@ -142,7 +142,7 @@ trait FormatOps: Send + Sync + 'static {
     fn parse(buf: &[u8]) -> Result<SubtitleTrack>;
     fn write(track: &SubtitleTrack) -> Result<Vec<u8>>;
     fn probe(buf: &[u8]) -> u8;
-    fn cue_to_bytes(cue: &oxideav_core::SubtitleCue) -> Vec<u8>;
+    fn cue_to_bytes(cue: &oxideav_core::SubtitleCue) -> Result<Vec<u8>>;
     fn bytes_to_cue(bytes: &[u8]) -> Result<oxideav_core::SubtitleCue>;
 }
 
@@ -157,7 +157,7 @@ fn open_fmt<F: FormatOps>(
         F::CODEC_ID,
         &track,
         &|_, c| F::cue_to_bytes(c),
-    )))
+    )?))
 }
 
 fn mux_fmt<F: FormatOps>(
@@ -178,6 +178,9 @@ fn probe_fmt<F: FormatOps>(p: &ProbeData) -> u8 {
 /// them to the trait shape below.
 macro_rules! fmt_ops_simple {
     ($ty:ident, $name:literal, $mod:ident) => {
+        fmt_ops_simple!($ty, $name, $mod, |c| Ok($mod::cue_to_bytes(c)));
+    };
+    ($ty:ident, $name:literal, $mod:ident, $encode:expr) => {
         struct $ty;
         impl FormatOps for $ty {
             const FORMAT_NAME: &'static str = $name;
@@ -191,8 +194,8 @@ macro_rules! fmt_ops_simple {
             fn probe(buf: &[u8]) -> u8 {
                 $mod::probe(buf)
             }
-            fn cue_to_bytes(cue: &oxideav_core::SubtitleCue) -> Vec<u8> {
-                $mod::cue_to_bytes(cue)
+            fn cue_to_bytes(cue: &oxideav_core::SubtitleCue) -> Result<Vec<u8>> {
+                ($encode)(cue)
             }
             fn bytes_to_cue(bytes: &[u8]) -> Result<oxideav_core::SubtitleCue> {
                 $mod::bytes_to_cue(bytes)
@@ -216,8 +219,8 @@ macro_rules! fmt_ops_infallible_write {
             fn probe(buf: &[u8]) -> u8 {
                 $mod::probe(buf)
             }
-            fn cue_to_bytes(cue: &oxideav_core::SubtitleCue) -> Vec<u8> {
-                $mod::cue_to_bytes(cue)
+            fn cue_to_bytes(cue: &oxideav_core::SubtitleCue) -> Result<Vec<u8>> {
+                Ok($mod::cue_to_bytes(cue))
             }
             fn bytes_to_cue(bytes: &[u8]) -> Result<oxideav_core::SubtitleCue> {
                 $mod::bytes_to_cue(bytes)
@@ -242,8 +245,8 @@ impl FormatOps for MicroDvd {
     fn probe(buf: &[u8]) -> u8 {
         microdvd::probe(buf)
     }
-    fn cue_to_bytes(cue: &oxideav_core::SubtitleCue) -> Vec<u8> {
-        microdvd::cue_to_bytes(cue, 25.0)
+    fn cue_to_bytes(cue: &oxideav_core::SubtitleCue) -> Result<Vec<u8>> {
+        Ok(microdvd::cue_to_bytes(cue, 25.0))
     }
     fn bytes_to_cue(bytes: &[u8]) -> Result<oxideav_core::SubtitleCue> {
         microdvd::bytes_to_cue(bytes, 25.0)
@@ -259,7 +262,7 @@ fmt_ops_simple!(JacoSub, "jacosub", jacosub);
 fmt_ops_simple!(RealText, "realtext", realtext);
 fmt_ops_simple!(SubViewer1, "subviewer1", subviewer1);
 fmt_ops_simple!(SubViewer2, "subviewer2", subviewer2);
-fmt_ops_simple!(EbuStl, "ebu_stl", ebu_stl);
+fmt_ops_simple!(EbuStl, "ebu_stl", ebu_stl, ebu_stl::cue_to_bytes);
 fmt_ops_infallible_write!(Ttml, "ttml", ttml);
 fmt_ops_infallible_write!(Sami, "sami", sami);
 
@@ -288,8 +291,8 @@ impl TextSubtitleDemuxer {
         format_name: &'static str,
         codec_id: &'static str,
         track: &SubtitleTrack,
-        to_bytes: &dyn Fn(usize, &oxideav_core::SubtitleCue) -> Vec<u8>,
-    ) -> Self {
+        to_bytes: &dyn Fn(usize, &oxideav_core::SubtitleCue) -> Result<Vec<u8>>,
+    ) -> Result<Self> {
         let time_base = TimeBase::MICROS;
         let mut params = CodecParameters::subtitle(CodecId::new(codec_id));
         params.extradata = track.extradata.clone();
@@ -299,7 +302,7 @@ impl TextSubtitleDemuxer {
         let mut total_us = 0;
         for (idx, cue) in track.cues.iter().enumerate() {
             let offset = payload.len();
-            payload.extend_from_slice(&to_bytes(idx, cue));
+            payload.extend_from_slice(&to_bytes(idx, cue)?);
             cues.push(CuePacket {
                 start: cue.start_us,
                 duration: cue.end_us.saturating_sub(cue.start_us).max(0),
@@ -317,14 +320,14 @@ impl TextSubtitleDemuxer {
             params,
         };
 
-        Self {
+        Ok(Self {
             format_name,
             streams: [stream],
             ordered: cues.is_sorted_by_key(|cue| cue.start),
             cues,
             payload: SharedBytes::from(payload),
             next: 0,
-        }
+        })
     }
 }
 

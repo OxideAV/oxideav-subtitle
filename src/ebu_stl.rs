@@ -4,8 +4,8 @@
 //!
 //! * **GSI block** — 1024 bytes of header metadata (code page, disk
 //!   format code, frame rate, totals, max row/col).
-//! * **TTI blocks** — 128 bytes each, one per subtitle line (extension
-//!   blocks via `EBN != 0xFF` are merged into a single cue).
+//! * **TTI blocks** — 128 bytes each. Long captions use numbered text
+//!   extensions followed by a final block. User data is skipped.
 //!
 //! GSI fields handled:
 //! * `CPN` (code page 3 bytes — interpreted as ASCII/Latin-1 fallback)
@@ -128,7 +128,7 @@ pub fn parse(bytes: &[u8]) -> Result<SubtitleTrack> {
     // Cue index for the metadata keys we attach per TTI row. Tracks the
     // SubtitleCue we just pushed (or merged into); used so the writer can
     // re-emit the same SGN / SN / CS / VP / JC / EBN values.
-    let mut cue_idx: i64 = -1;
+
     // Index for comment-flagged TTI rows. They never become cues, so they
     // are keyed separately under `ebu_tti.comment.<idx>.*`.
     let mut comment_idx: u32 = 0;
@@ -141,6 +141,10 @@ pub fn parse(bytes: &[u8]) -> Result<SubtitleTrack> {
         let sgn = rec[0];
         let sn = u16::from_le_bytes([rec[1], rec[2]]);
         let ebn = rec[3];
+        if (0xf0..0xff).contains(&ebn) {
+            // Reserved blocks and FE user data do not contain caption text.
+            continue;
+        }
         let cs = rec[4];
         let tci = (rec[5], rec[6], rec[7], rec[8]);
         let tco = (rec[9], rec[10], rec[11], rec[12]);
@@ -188,24 +192,27 @@ pub fn parse(bytes: &[u8]) -> Result<SubtitleTrack> {
         let start_us = tc_to_us(tci, fps);
         let end_us = tc_to_us(tco, fps);
 
-        // Extension blocks carry continuation text of the prior cue
-        // (EBN values 0x00..0xFE = extension index; 0xFF = last / only).
-        if ebn != 0xFF && ebn != 0x00 {
-            // Continuation — merge into previous cue.
-            if let Some(last) = track.cues.last_mut() {
-                let addl = decode_text_field(tf, cpn);
-                extend_segments(&mut last.segments, addl);
-                // Note the extension EBN under the parent cue so write can
-                // emit `ebn != 0xFF` on the continuation row(s).
-                if cue_idx >= 0 {
-                    let key = format!("ebu_tti.{cue_idx}.ext.{ebn}");
-                    track.metadata.push((key, "1".into()));
+        let cue_idx = track.cues.len();
+        let begin = i - TTI_SIZE;
+        if ebn != 0xff {
+            // Only the first record supplies timing, position and flags.
+            // Stop at a new subtitle even if the final block was missing.
+            while i + TTI_SIZE <= tail.len() {
+                let next = &tail[i..i + TTI_SIZE];
+                if next[..3] != rec[..3] || next[3] == 0 {
+                    break;
                 }
-                continue;
+                i += TTI_SIZE;
+                match next[3] {
+                    0xff => break,
+                    n @ 1..=0xef => track
+                        .metadata
+                        .push((format!("ebu_tti.{cue_idx}.ext.{n}"), "1".into())),
+                    _ => {}
+                }
             }
         }
-
-        let segments = decode_text_field(tf, cpn);
+        let segments = decode_rows(&tail[begin..i], cpn);
         track.cues.push(SubtitleCue {
             start_us,
             end_us,
@@ -213,7 +220,6 @@ pub fn parse(bytes: &[u8]) -> Result<SubtitleTrack> {
             positioning: None,
             segments,
         });
-        cue_idx += 1;
         let prefix = format!("ebu_tti.{cue_idx}");
         track
             .metadata
@@ -267,10 +273,25 @@ pub fn write(track: &SubtitleTrack) -> Result<Vec<u8>> {
     write_ascii_fixed(&mut gsi[12..14], &cct, 2);
     write_ascii_fixed(&mut gsi[14..16], &lc, 2);
 
-    // Count playable + comment TTI rows to write.
+    // The final block count includes continuations and is patched after
+    // writing so text is encoded only once.
+    if track.cues.len() > 99_999 {
+        return Err(Error::invalid("EBU STL: too many subtitles"));
+    }
+    let mut fields = std::collections::HashMap::new();
+    for (key, value) in &track.metadata {
+        if key.starts_with("ebu_tti.") {
+            fields.entry(key.as_str()).or_insert(value.as_str());
+        }
+    }
+    let meta_get = |name: &str| fields.get(name).copied();
+    let meta_u8 = |name: &str, default| {
+        meta_get(name)
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(default)
+    };
     let comment_count = count_comment_rows(&track.metadata);
     let tti_rows = track.cues.len() as u32 + comment_count;
-    write_ascii_fixed(&mut gsi[238..243], &format!("{:05}", tti_rows), 5);
     write_ascii_fixed(&mut gsi[243..248], &format!("{:05}", track.cues.len()), 5);
     write_ascii_fixed(&mut gsi[248..250], &format!("{:02}", mnc), 2);
     write_ascii_fixed(&mut gsi[250..252], &format!("{:02}", mnr), 2);
@@ -284,17 +305,16 @@ pub fn write(track: &SubtitleTrack) -> Result<Vec<u8>> {
         let mut tti = [0u8; TTI_SIZE];
         let prefix = format!("ebu_tti.{idx}");
         // SGN.
-        tti[0] = meta_u8(&track.metadata, &format!("{prefix}.sgn"), 0);
+        tti[0] = meta_u8(&format!("{prefix}.sgn"), 0);
         // SN — preserve original where present, else default to ordinal index.
-        let sn = match meta_get(&track.metadata, &format!("{prefix}.sn")) {
+        let sn = match meta_get(&format!("{prefix}.sn")) {
             Some(s) => s.parse::<u16>().unwrap_or(idx as u16),
             None => idx as u16,
         };
         let sn_bytes = sn.to_le_bytes();
         tti[1] = sn_bytes[0];
         tti[2] = sn_bytes[1];
-        tti[3] = 0xFF; // EBN = last (we don't split extensions here)
-        tti[4] = meta_u8(&track.metadata, &format!("{prefix}.cs"), 0);
+        tti[4] = meta_u8(&format!("{prefix}.cs"), 0);
         let tci = us_to_tc(cue.start_us, fps);
         tti[5] = tci.0;
         tti[6] = tci.1;
@@ -305,56 +325,44 @@ pub fn write(track: &SubtitleTrack) -> Result<Vec<u8>> {
         tti[10] = tco.1;
         tti[11] = tco.2;
         tti[12] = tco.3;
-        tti[13] = meta_u8(
-            &track.metadata,
-            &format!("{prefix}.vp"),
-            (mnr as u8).saturating_sub(1),
-        );
-        tti[14] = meta_u8(&track.metadata, &format!("{prefix}.jc"), 0x02);
+        tti[13] = meta_u8(&format!("{prefix}.vp"), (mnr as u8).saturating_sub(1));
+        tti[14] = meta_u8(&format!("{prefix}.jc"), 0x02);
         tti[15] = 0; // CF — playable row.
-        // Fill text field.
-        let encoded = encode_text_field(&cue.segments, &cpn);
-        let copy_len = encoded.len().min(112);
-        tti[16..16 + copy_len].copy_from_slice(&encoded[..copy_len]);
-        // Pad with 0x8F.
-        for b in &mut tti[16 + copy_len..128] {
-            *b = 0x8F;
-        }
-        out.extend_from_slice(&tti);
+        append_rows(&mut out, tti, &encode_text_field(&cue.segments, &cpn))?;
     }
 
     // Append comment-flagged rows the parser stashed in metadata.
     for n in 0..comment_count {
         let mut tti = [0x8Fu8; TTI_SIZE];
         let prefix = format!("ebu_tti.comment.{n}");
-        tti[0] = meta_u8(&track.metadata, &format!("{prefix}.sgn"), 0);
-        let sn: u16 = meta_get(&track.metadata, &format!("{prefix}.sn"))
+        tti[0] = meta_u8(&format!("{prefix}.sgn"), 0);
+        let sn: u16 = meta_get(&format!("{prefix}.sn"))
             .and_then(|s| s.parse::<u16>().ok())
             .unwrap_or(0);
         let sn_bytes = sn.to_le_bytes();
         tti[1] = sn_bytes[0];
         tti[2] = sn_bytes[1];
-        tti[3] = meta_u8(&track.metadata, &format!("{prefix}.ebn"), 0xFF);
-        tti[4] = meta_u8(&track.metadata, &format!("{prefix}.cs"), 0);
-        if let Some(s) = meta_get(&track.metadata, &format!("{prefix}.tci")) {
-            let tc = parse_tc_string(&s);
+        tti[3] = meta_u8(&format!("{prefix}.ebn"), 0xFF);
+        tti[4] = meta_u8(&format!("{prefix}.cs"), 0);
+        if let Some(s) = meta_get(&format!("{prefix}.tci")) {
+            let tc = parse_tc_string(s);
             tti[5] = tc.0;
             tti[6] = tc.1;
             tti[7] = tc.2;
             tti[8] = tc.3;
         }
-        if let Some(s) = meta_get(&track.metadata, &format!("{prefix}.tco")) {
-            let tc = parse_tc_string(&s);
+        if let Some(s) = meta_get(&format!("{prefix}.tco")) {
+            let tc = parse_tc_string(s);
             tti[9] = tc.0;
             tti[10] = tc.1;
             tti[11] = tc.2;
             tti[12] = tc.3;
         }
-        tti[13] = meta_u8(&track.metadata, &format!("{prefix}.vp"), 0);
-        tti[14] = meta_u8(&track.metadata, &format!("{prefix}.jc"), 0);
+        tti[13] = meta_u8(&format!("{prefix}.vp"), 0);
+        tti[14] = meta_u8(&format!("{prefix}.jc"), 0);
         tti[15] = 1; // CF — comment.
-        if let Some(s) = meta_get(&track.metadata, &format!("{prefix}.tf_hex"))
-            && let Some(buf) = hex_to_bytes(&s)
+        if let Some(s) = meta_get(&format!("{prefix}.tf_hex"))
+            && let Some(buf) = hex_to_bytes(s)
         {
             let n = buf.len().min(112);
             tti[16..16 + n].copy_from_slice(&buf[..n]);
@@ -366,6 +374,11 @@ pub fn write(track: &SubtitleTrack) -> Result<Vec<u8>> {
         out.extend_from_slice(&tti);
     }
 
+    let count = (out.len() - GSI_SIZE) / TTI_SIZE;
+    if count > 99_999 {
+        return Err(Error::invalid("EBU STL: too many TTI blocks"));
+    }
+    out[238..243].copy_from_slice(format!("{count:05}").as_bytes());
     Ok(out)
 }
 
@@ -410,11 +423,52 @@ pub fn make_encoder(
 // ---------------------------------------------------------------------------
 // Cue <-> bytes helpers (used by the codec wiring).
 
-pub(crate) fn cue_to_bytes(cue: &SubtitleCue) -> Vec<u8> {
-    // For the per-packet transport, emit a single TTI row (128 bytes).
+// EBU Tech 3264 §4.3.2. The final block needs room for the 8F
+// terminator even when the text exactly fills the preceding block.
+const FIELD_SIZE: usize = TTI_SIZE - 16;
+
+fn append_rows(out: &mut Vec<u8>, mut row: [u8; TTI_SIZE], text: &[u8]) -> Result<()> {
+    let (chunks, tail) = text.as_chunks::<FIELD_SIZE>();
+    if chunks.len() > 0xf0 {
+        return Err(Error::invalid(
+            "EBU STL: subtitle exceeds the extension block limit",
+        ));
+    }
+    for (idx, chunk) in chunks.iter().enumerate() {
+        row[3] = idx as u8;
+        row[16..].copy_from_slice(chunk);
+        out.extend_from_slice(&row);
+    }
+    row[3] = 0xff;
+    row[16..16 + tail.len()].copy_from_slice(tail);
+    row[16 + tail.len()..].fill(0x8f);
+    out.extend_from_slice(&row);
+    Ok(())
+}
+
+fn decode_rows(rows: &[u8], cpn: &str) -> Vec<Segment> {
+    if rows.len() == TTI_SIZE {
+        return decode_text_field(&rows[16..], cpn);
+    }
+    // Decode the combined field to keep formatting across block boundaries.
+    let mut text = Vec::new();
+    for row in rows.as_chunks::<TTI_SIZE>().0 {
+        if (0xf0..0xff).contains(&row[3]) {
+            continue;
+        }
+        let field = &row[16..];
+        let len = field.iter().position(|&b| b == 0x8f).unwrap_or(field.len());
+        text.extend_from_slice(&field[..len]);
+        if row[3] == 0xff {
+            break;
+        }
+    }
+    decode_text_field(&text, cpn)
+}
+
+pub(crate) fn cue_to_bytes(cue: &SubtitleCue) -> Result<Vec<u8>> {
     let fps = 25.0; // default if not known
     let mut tti = [0u8; TTI_SIZE];
-    tti[3] = 0xFF; // EBN = last
     let tci = us_to_tc(cue.start_us, fps);
     tti[5] = tci.0;
     tti[6] = tci.1;
@@ -427,29 +481,25 @@ pub(crate) fn cue_to_bytes(cue: &SubtitleCue) -> Vec<u8> {
     tti[12] = tco.3;
     tti[14] = 0x02; // centered
     let encoded = encode_text_field(&cue.segments, "850");
-    let copy_len = encoded.len().min(112);
-    tti[16..16 + copy_len].copy_from_slice(&encoded[..copy_len]);
-    for b in &mut tti[16 + copy_len..128] {
-        *b = 0x8F;
-    }
-    tti.to_vec()
+    let mut out = Vec::new();
+    append_rows(&mut out, tti, &encoded)?;
+    Ok(out)
 }
 
 pub(crate) fn bytes_to_cue(bytes: &[u8]) -> Result<SubtitleCue> {
-    if bytes.len() < TTI_SIZE {
-        return Err(Error::invalid("EBU STL TTI: short"));
+    if bytes.is_empty() || !bytes.len().is_multiple_of(TTI_SIZE) {
+        return Err(Error::invalid("EBU STL: incomplete TTI packet"));
     }
     let rec = &bytes[..TTI_SIZE];
     let tci = (rec[5], rec[6], rec[7], rec[8]);
     let tco = (rec[9], rec[10], rec[11], rec[12]);
-    let tf = &rec[16..128];
     let fps = 25.0;
     Ok(SubtitleCue {
         start_us: tc_to_us(tci, fps),
         end_us: tc_to_us(tco, fps),
         style_ref: None,
         positioning: None,
-        segments: decode_text_field(tf, "850"),
+        segments: decode_rows(bytes, "850"),
     })
 }
 
@@ -625,16 +675,6 @@ fn walk_encode(segs: &[Segment], out: &mut Vec<u8>, italic: &mut bool, underline
     }
 }
 
-/// Merge a new segment list onto the end of an existing one, inserting a
-/// line break between them (used for extension blocks).
-fn extend_segments(dst: &mut Vec<Segment>, mut addl: Vec<Segment>) {
-    if !dst.is_empty() {
-        dst.push(Segment::LineBreak);
-    }
-    dst.append(&mut addl);
-}
-
-// ---------------------------------------------------------------------------
 // Timecode helpers.
 
 fn fps_from_dfc(dfc: &str) -> f32 {
@@ -694,18 +734,6 @@ fn meta_or(meta: &[(String, String)], key: &str, fallback: &str) -> String {
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.clone())
         .unwrap_or_else(|| fallback.to_string())
-}
-
-fn meta_get(meta: &[(String, String)], key: &str) -> Option<String> {
-    meta.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
-}
-
-/// Parse a metadata-stored u8 as decimal; falls back to `default` on
-/// missing or unparseable entries.
-fn meta_u8(meta: &[(String, String)], key: &str, default: u8) -> u8 {
-    meta_get(meta, key)
-        .and_then(|s| s.parse::<u8>().ok())
-        .unwrap_or(default)
 }
 
 /// Count `ebu_tti.comment.<n>.*` entries by finding the highest contiguous

@@ -139,7 +139,7 @@ impl Encoder for SubtitleEncoder {
         let payload = match self.kind {
             Kind::Srt => srt::cue_to_bytes(cue),
             Kind::WebVtt => webvtt::cue_to_bytes(cue),
-            Kind::EbuStl => ebu_stl::cue_to_bytes(cue),
+            Kind::EbuStl => ebu_stl::cue_to_bytes(cue)?,
             Kind::Sami => sami::cue_to_bytes(cue),
             Kind::Ttml => ttml::cue_to_bytes(cue),
         };
