@@ -1,4 +1,4 @@
-//! `Decoder` / `Encoder` implementations for SRT and WebVTT.
+//! `Decoder` / `Encoder` implementations for SRT, WebVTT, TTML, SAMI and EBU STL.
 //!
 //! The decoder consumes a single `Packet` carrying the cue text in its
 //! format's natural form and emits a [`Frame::Subtitle`] with the fully
@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use oxideav_core::{CodecId, CodecParameters, Error, Frame, MediaType, Packet, Result, TimeBase};
 use oxideav_core::{Decoder, Encoder};
 
-use crate::{srt, webvtt};
+use crate::{ebu_stl, sami, srt, ttml, webvtt};
 
 pub const SRT_CODEC_ID: &str = "subrip";
 pub const WEBVTT_CODEC_ID: &str = "webvtt";
@@ -43,12 +43,18 @@ pub fn make_encoder(params: &CodecParameters) -> Result<Box<dyn Encoder>> {
 enum Kind {
     Srt,
     WebVtt,
+    EbuStl,
+    Sami,
+    Ttml,
 }
 
 fn classify(id: &CodecId) -> Result<Kind> {
     match id.as_str() {
         SRT_CODEC_ID => Ok(Kind::Srt),
         WEBVTT_CODEC_ID => Ok(Kind::WebVtt),
+        ebu_stl::CODEC_ID => Ok(Kind::EbuStl),
+        sami::CODEC_ID => Ok(Kind::Sami),
+        ttml::CODEC_ID => Ok(Kind::Ttml),
         other => Err(Error::unsupported(format!(
             "not a subtitle codec id: {other}"
         ))),
@@ -73,6 +79,9 @@ impl Decoder for SubtitleDecoder {
         let cue = match self.kind {
             Kind::Srt => srt::bytes_to_cue(&packet.data)?,
             Kind::WebVtt => webvtt::bytes_to_cue(&packet.data)?,
+            Kind::EbuStl => ebu_stl::bytes_to_cue(&packet.data)?,
+            Kind::Sami => sami::bytes_to_cue(&packet.data)?,
+            Kind::Ttml => ttml::bytes_to_cue(&packet.data)?,
         };
         let mut cue = cue;
         apply_packet_timing(&mut cue, packet);
@@ -130,6 +139,9 @@ impl Encoder for SubtitleEncoder {
         let payload = match self.kind {
             Kind::Srt => srt::cue_to_bytes(cue),
             Kind::WebVtt => webvtt::cue_to_bytes(cue),
+            Kind::EbuStl => ebu_stl::cue_to_bytes(cue),
+            Kind::Sami => sami::cue_to_bytes(cue),
+            Kind::Ttml => ttml::cue_to_bytes(cue),
         };
         let tb = TimeBase::new(1, 1_000_000);
         let mut pkt = Packet::new(0, tb, payload);

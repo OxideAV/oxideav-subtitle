@@ -469,9 +469,7 @@ fn root_element_name(lc: &str) -> Option<&str> {
     }
 }
 
-/// Decoder factory. Delegates to [`crate::codec::make_decoder`] when
-/// wired by lib.rs — this stub satisfies the required surface area when
-/// the caller hasn't plugged the codec switch yet.
+/// Decode TTML paragraph packets, one cue per paragraph.
 pub fn make_decoder(
     params: &oxideav_core::CodecParameters,
 ) -> Result<Box<dyn oxideav_core::Decoder>> {
