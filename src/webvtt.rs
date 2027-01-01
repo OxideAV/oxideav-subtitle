@@ -22,6 +22,8 @@
 //! We parse best-effort: unknown CSS properties are dropped, unknown
 //! inline tags fall through to [`Segment::Raw`].
 
+use std::fmt::Write as _;
+
 use oxideav_core::{CuePosition, Error, Result, Segment, SubtitleCue, SubtitleStyle, TextAlign};
 
 use crate::ir::{SourceFormat, SubtitleTrack};
@@ -262,81 +264,108 @@ pub fn write(track: &SubtitleTrack) -> Vec<u8> {
         }
     }
 
-    // Gather any captured NOTE comment blocks (§4.1) — these only have an
-    // effect when the writer is synthesising from scratch (no verbatim
-    // extradata), since the extradata path already carries the NOTEs in
-    // their original positions. Each entry pairs the captured body
-    // (`vtt_note.<idx>`) with the cue index it precedes
-    // (`vtt_note_pos.<idx>`). We bucket them by cue index so the writer
-    // can interleave them in order. Notes whose position equals
-    // `track.cues.len()` trail after the last cue.
-    let emit_notes = track.extradata.is_empty();
-    let mut notes_by_cue: Vec<Vec<&str>> = vec![Vec::new(); track.cues.len() + 1];
-    if emit_notes {
-        let mut idx = 0usize;
-        loop {
-            let body_key = format!("vtt_note.{idx}");
-            let pos_key = format!("vtt_note_pos.{idx}");
-            let body = track
-                .metadata
-                .iter()
-                .find(|(k, _)| *k == body_key)
-                .map(|(_, v)| v.as_str());
-            let Some(body) = body else { break };
-            let pos = track
-                .metadata
-                .iter()
-                .find(|(k, _)| *k == pos_key)
-                .and_then(|(_, v)| v.parse::<usize>().ok())
+    let fields = CueFields::index(track);
+    // With a verbatim header, NOTE blocks are already in extradata.
+    let mut notes = std::collections::BTreeMap::<usize, Vec<&str>>::new();
+    if track.extradata.is_empty() {
+        let mut by_name = std::collections::HashMap::new();
+        for (key, val) in &track.metadata {
+            if key.starts_with("vtt_note") {
+                by_name.entry(key.as_str()).or_insert(val.as_str());
+            }
+        }
+        for idx in 0..by_name.len() {
+            let Some(body) = by_name.get(format!("vtt_note.{idx}").as_str()) else {
+                break;
+            };
+            let pos = by_name
+                .get(format!("vtt_note_pos.{idx}").as_str())
+                .and_then(|v| v.parse::<usize>().ok())
                 .unwrap_or(track.cues.len())
                 .min(track.cues.len());
-            notes_by_cue[pos].push(body);
-            idx += 1;
+            notes.entry(pos).or_default().push(body);
         }
     }
 
-    let emit_note_bucket = |out: &mut String, bucket: &[&str]| {
-        for body in bucket {
-            out.push('\n');
-            out.push_str(body);
-            out.push('\n');
+    for idx in 0..=track.cues.len() {
+        if let Some(bucket) = notes.get(&idx) {
+            for body in bucket {
+                out.push('\n');
+                out.push_str(body);
+                out.push('\n');
+            }
         }
-    };
-
-    for (idx, cue) in track.cues.iter().enumerate() {
-        if emit_notes {
-            emit_note_bucket(&mut out, &notes_by_cue[idx]);
-        }
-        let extras = track
-            .metadata
-            .iter()
-            .find(|(k, _)| k.strip_prefix("vtt_cue_extra.") == Some(idx.to_string().as_str()))
-            .map(|(_, v)| v.as_str());
-        // §3.4 cue identifier line, captured at parse time into
-        // `vtt_cue_id.<idx>`. Emitted on the line before the cue timings,
-        // matching the source layout.
-        let cue_id = track
-            .metadata
-            .iter()
-            .find(|(k, _)| k.strip_prefix("vtt_cue_id.") == Some(idx.to_string().as_str()))
-            .map(|(_, v)| v.as_str());
-        out.push('\n');
-        if let Some(id) = cue_id
-            && !id.is_empty()
-        {
-            out.push_str(id);
+        if let Some(cue) = track.cues.get(idx) {
+            out.push('\n');
+            fields
+                .get(idx)
+                .copied()
+                .unwrap_or_default()
+                .append(cue, &mut out);
             out.push('\n');
         }
-        out.push_str(&format_timing_line_with_extras(cue, extras));
-        out.push('\n');
-        out.push_str(&render_segments(&cue.segments));
-        out.push('\n');
-    }
-    if emit_notes {
-        emit_note_bucket(&mut out, &notes_by_cue[track.cues.len()]);
     }
 
     out.into_bytes()
+}
+
+/// WebVTT carries identifiers and extra settings outside SubtitleCue.
+/// Index them once for both file writing and packet serialisation.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct CueFields<'a> {
+    id: Option<&'a str>,
+    extras: Option<&'a str>,
+}
+
+impl<'a> CueFields<'a> {
+    pub(crate) fn index(track: &'a SubtitleTrack) -> Vec<Self> {
+        let mut by_cue = Vec::new();
+        for (key, val) in &track.metadata {
+            let Some((name, suffix)) = key.split_once('.') else {
+                continue;
+            };
+            if !matches!(name, "vtt_cue_id" | "vtt_cue_extra") {
+                continue;
+            }
+            let Ok(idx) = suffix.parse::<usize>() else {
+                continue;
+            };
+            // Keys are canonical decimal indices. Never allocate based on
+            // an out-of-range index supplied by the caller.
+            if idx >= track.cues.len()
+                || suffix.starts_with('+')
+                || (suffix.len() > 1 && suffix.starts_with('0'))
+            {
+                continue;
+            }
+            if by_cue.is_empty() {
+                by_cue.resize(track.cues.len(), Self::default());
+            }
+            let field = if name == "vtt_cue_id" {
+                &mut by_cue[idx].id
+            } else {
+                &mut by_cue[idx].extras
+            };
+            field.get_or_insert(val);
+        }
+        by_cue
+    }
+
+    fn append(self, cue: &SubtitleCue, out: &mut String) {
+        if let Some(id) = self.id.filter(|id| !id.is_empty()) {
+            out.push_str(id);
+            out.push('\n');
+        }
+        append_timing_line(out, cue, self.extras);
+        out.push('\n');
+        append_segments(&cue.segments, out);
+    }
+
+    pub(crate) fn packet(self, cue: &SubtitleCue) -> Vec<u8> {
+        let mut out = String::new();
+        self.append(cue, &mut out);
+        out.into_bytes()
+    }
 }
 
 /// Parsed view of the per-cue `vtt_cue_extra.<idx>` metadata string. Carries
@@ -344,19 +373,19 @@ pub fn write(track: &SubtitleTrack) -> Vec<u8> {
 /// them: vertical direction, the line/position alignment suffixes, and the
 /// region reference.
 #[derive(Default)]
-struct CueExtras {
-    vertical: Option<String>,
+struct CueExtras<'a> {
+    vertical: Option<&'a str>,
     /// True when the `line` offset is a percentage (re-attach `%`); false when
     /// it is a line number. Defaults to `false`, but the writer treats a
     /// non-integer / non-negative offset with no recorded flag as a percentage
     /// for back-compat with cues that carry positioning but no extras.
     line_is_pct: bool,
-    line_align: Option<String>,
-    position_align: Option<String>,
-    region: Option<String>,
+    line_align: Option<&'a str>,
+    position_align: Option<&'a str>,
+    region: Option<&'a str>,
 }
 
-fn parse_cue_extras(s: &str) -> CueExtras {
+fn parse_cue_extras(s: &str) -> CueExtras<'_> {
     let mut e = CueExtras::default();
     for tok in s.split_whitespace() {
         let (k, v) = match tok.split_once(':') {
@@ -364,11 +393,11 @@ fn parse_cue_extras(s: &str) -> CueExtras {
             None => continue,
         };
         match k {
-            "vertical" => e.vertical = Some(v.to_string()),
+            "vertical" => e.vertical = Some(v),
             "line-pct" => e.line_is_pct = v == "1",
-            "line-align" => e.line_align = Some(v.to_string()),
-            "position-align" => e.position_align = Some(v.to_string()),
-            "region" => e.region = Some(v.to_string()),
+            "line-align" => e.line_align = Some(v),
+            "position-align" => e.position_align = Some(v),
+            "region" => e.region = Some(v),
             _ => {}
         }
     }
@@ -787,66 +816,62 @@ fn fmt_pct(v: f32) -> String {
 }
 
 fn parse_cue_block(block: &[&str], track: &mut SubtitleTrack) {
-    let mut iter = block.iter().peekable();
-    let first = **iter.peek().unwrap();
-    let (cue_id, timing_line, skip_first) = if first.contains("-->") {
-        (None, first, 1)
-    } else {
-        // Optional WebVTT cue identifier line (§3.4). Per spec, the
-        // identifier is any sequence not containing the substring `-->`
-        // and not containing CR or LF; the split-on-blank-lines block
-        // splitter already excludes CR/LF, so any first-line text that
-        // doesn't carry `-->` qualifies as a cue identifier. The next
-        // line must be the cue timings line.
-        if block.len() < 2 {
-            return;
+    if let Ok(cue) = parse_cue_lines(block) {
+        cue.append_to(track);
+    }
+}
+
+struct ParsedCue<'a> {
+    id: Option<&'a str>,
+    extras: String,
+    cue: SubtitleCue,
+}
+
+fn parse_cue_lines<'a>(block: &[&'a str]) -> Result<ParsedCue<'a>> {
+    let Some(&first) = block.first() else {
+        return Err(Error::invalid("WebVTT: empty cue"));
+    };
+    let id = (!first.contains("-->")).then_some(first);
+    let idx = usize::from(id.is_some());
+    let line = block
+        .get(idx)
+        .ok_or_else(|| Error::invalid("WebVTT: cue has no timing line"))?;
+    let parsed =
+        parse_timing_full(line.trim()).ok_or_else(|| Error::invalid("WebVTT: bad cue timing"))?;
+    let body = &block[idx + 1..];
+    let segments = match body {
+        [] => Vec::new(),
+        [line] => parse_vtt_inline(line),
+        _ => parse_vtt_inline(&body.join("\n")),
+    };
+    Ok(ParsedCue {
+        id,
+        extras: parsed.extras,
+        cue: SubtitleCue {
+            start_us: parsed.start_us,
+            end_us: parsed.end_us,
+            style_ref: None,
+            positioning: parsed.position,
+            segments,
+        },
+    })
+}
+
+impl ParsedCue<'_> {
+    fn append_to(self, track: &mut SubtitleTrack) {
+        let cue_idx = track.cues.len();
+        if !self.extras.is_empty() {
+            track
+                .metadata
+                .push((format!("vtt_cue_extra.{cue_idx}"), self.extras));
         }
-        (Some(first), block[1], 2)
-    };
-
-    let parsed = match parse_timing_full(timing_line) {
-        Some(v) => v,
-        None => return,
-    };
-
-    let body_lines: Vec<&str> = block.iter().skip(skip_first).copied().collect();
-    let body = body_lines.join("\n");
-    let segments = parse_vtt_inline(&body);
-    let cue_idx = track.cues.len();
-    // `CuePosition` can carry `position`/`line`/`size`/`align`, but the
-    // WebVTT §3.5 settings list also admits `vertical:rl|lr`, an optional
-    // `,start|,center|,end` alignment suffix on `line`, a
-    // `,line-left|,center|,line-right` suffix on `position`, and a
-    // `region:<id>` reference — none of which have a home in the IR. We
-    // stash those verbatim, keyed by cue index, so the track-level writer
-    // can re-emit them faithfully.
-    if !parsed.extras.is_empty() {
-        track
-            .metadata
-            .push((format!("vtt_cue_extra.{cue_idx}"), parsed.extras));
+        if let Some(id) = self.id.filter(|id| !id.is_empty()) {
+            track
+                .metadata
+                .push((format!("vtt_cue_id.{cue_idx}"), id.to_owned()));
+        }
+        track.cues.push(self.cue);
     }
-    // §3.4 WebVTT cue identifier — the IR `SubtitleCue` carries no `id`
-    // field, so stash the identifier verbatim into a per-cue
-    // `vtt_cue_id.<idx>` metadata channel, mirroring the existing
-    // `vtt_cue_extra.<idx>` pattern. The writer prepends the identifier
-    // line ahead of the timing line so a parse → write → parse cycle is
-    // byte-stable. Empty identifiers are skipped (the block splitter
-    // already strips blank lines, but the safety net keeps a stray empty
-    // string from emitting a spurious blank line at write time).
-    if let Some(id) = cue_id
-        && !id.is_empty()
-    {
-        track
-            .metadata
-            .push((format!("vtt_cue_id.{cue_idx}"), id.to_string()));
-    }
-    track.cues.push(SubtitleCue {
-        start_us: parsed.start_us,
-        end_us: parsed.end_us,
-        style_ref: None,
-        positioning: parsed.position,
-        segments,
-    });
 }
 
 /// Outcome of parsing a `... --> ...` timing line plus its trailing cue
@@ -862,11 +887,6 @@ struct ParsedTiming {
     /// `,line-left|,center|,line-right` suffix on `position`, and any
     /// `region:<id>` reference. Space-separated, no leading space.
     extras: String,
-}
-
-fn parse_timing_and_settings(line: &str) -> Option<(i64, i64, Option<CuePosition>)> {
-    let p = parse_timing_full(line)?;
-    Some((p.start_us, p.end_us, p.position))
 }
 
 fn parse_timing_full(line: &str) -> Option<ParsedTiming> {
@@ -1126,7 +1146,7 @@ fn parse_vtt_timestamp(s: &str) -> Option<i64> {
     whole.checked_add((ms_val as i64) * 1_000)
 }
 
-fn format_vtt_ts(us: i64) -> String {
+fn append_vtt_ts(out: &mut String, us: i64) {
     let us = us.max(0);
     let ms_total = us / 1_000;
     let ms = (ms_total % 1_000) as u32;
@@ -1134,27 +1154,21 @@ fn format_vtt_ts(us: i64) -> String {
     let s = (s_total % 60) as u32;
     let m = ((s_total / 60) % 60) as u32;
     let h = (s_total / 3_600) as u32;
-    format!("{:02}:{:02}:{:02}.{:03}", h, m, s, ms)
-}
-
-fn format_timing_line(cue: &SubtitleCue) -> String {
-    format_timing_line_with_extras(cue, None)
+    write!(out, "{h:02}:{m:02}:{s:02}.{ms:03}").unwrap();
 }
 
 /// Render the `start --> end` timing line plus cue settings. `extras` carries
 /// the unmodeled WebVTT §3.5 settings (vertical / line-align / position-align
 /// / region) captured at parse time, keyed off `track.metadata`. Settings are
 /// emitted in spec order: vertical, line, position, size, align, region.
-fn format_timing_line_with_extras(cue: &SubtitleCue, extras: Option<&str>) -> String {
+fn append_timing_line(s: &mut String, cue: &SubtitleCue, extras: Option<&str>) {
     let had_extras = extras.is_some();
     let extras = extras.map(parse_cue_extras).unwrap_or_default();
-    let mut s = format!(
-        "{} --> {}",
-        format_vtt_ts(cue.start_us),
-        format_vtt_ts(cue.end_us)
-    );
-    if let Some(v) = &extras.vertical {
-        s.push_str(&format!(" vertical:{v}"));
+    append_vtt_ts(s, cue.start_us);
+    s.push_str(" --> ");
+    append_vtt_ts(s, cue.end_us);
+    if let Some(v) = extras.vertical {
+        write!(s, " vertical:{v}").unwrap();
     }
     if let Some(p) = &cue.positioning {
         if let Some(y) = p.y {
@@ -1166,24 +1180,24 @@ fn format_timing_line_with_extras(cue: &SubtitleCue, extras: Option<&str>) -> St
             let as_pct = extras.line_is_pct || !had_extras || y.fract() != 0.0;
             s.push_str(" line:");
             if as_pct {
-                s.push_str(&format!("{y}%"));
+                write!(s, "{y}%").unwrap();
             } else {
-                s.push_str(&format!("{}", y as i64));
+                write!(s, "{}", y as i64).unwrap();
             }
-            if let Some(a) = &extras.line_align {
+            if let Some(a) = extras.line_align {
                 s.push(',');
                 s.push_str(a);
             }
         }
         if let Some(x) = p.x {
-            s.push_str(&format!(" position:{x}%"));
-            if let Some(a) = &extras.position_align {
+            write!(s, " position:{x}%").unwrap();
+            if let Some(a) = extras.position_align {
                 s.push(',');
                 s.push_str(a);
             }
         }
         if let Some(sz) = p.size {
-            s.push_str(&format!(" size:{sz}%"));
+            write!(s, " size:{sz}%").unwrap();
         }
         match p.align {
             TextAlign::Center => s.push_str(" align:center"),
@@ -1193,10 +1207,9 @@ fn format_timing_line_with_extras(cue: &SubtitleCue, extras: Option<&str>) -> St
             TextAlign::Start => {}
         }
     }
-    if let Some(r) = &extras.region {
-        s.push_str(&format!(" region:{r}"));
+    if let Some(r) = extras.region {
+        write!(s, " region:{r}").unwrap();
     }
-    s
 }
 
 // ---------------------------------------------------------------------------
@@ -1490,8 +1503,7 @@ fn is_digit_for_radix(b: u8, radix: u32) -> bool {
 /// HTML named character references so a tokenizer-clean round-trip is
 /// possible. Other bytes pass through verbatim — the cue text span
 /// production places no other escape requirement.
-fn encode_text_for_cue(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+fn append_text(s: &str, out: &mut String) {
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -1500,9 +1512,9 @@ fn encode_text_for_cue(s: &str) -> String {
             _ => out.push(c),
         }
     }
-    out
 }
 
+#[cfg(test)]
 fn render_segments(segments: &[Segment]) -> String {
     let mut out = String::new();
     append_segments(segments, &mut out);
@@ -1512,7 +1524,7 @@ fn render_segments(segments: &[Segment]) -> String {
 fn append_segments(segments: &[Segment], out: &mut String) {
     for seg in segments {
         match seg {
-            Segment::Text(s) => out.push_str(&encode_text_for_cue(s)),
+            Segment::Text(s) => append_text(s, out),
             Segment::LineBreak => out.push('\n'),
             Segment::Bold(c) => {
                 out.push_str("<b>");
@@ -1562,7 +1574,7 @@ fn append_segments(segments: &[Segment], out: &mut String) {
             Segment::Karaoke { children, .. } => append_segments(children, out),
             Segment::Timestamp { offset_us } => {
                 out.push('<');
-                out.push_str(&format_vtt_ts(*offset_us));
+                append_vtt_ts(out, *offset_us);
                 out.push('>');
             }
             Segment::Raw(s) => out.push_str(s),
@@ -1651,40 +1663,32 @@ pub(crate) fn looks_like_webvtt(buf: &[u8]) -> bool {
 
 /// Serialise one cue to its on-wire form — timing line + body.
 pub(crate) fn cue_to_bytes(cue: &SubtitleCue) -> Vec<u8> {
-    let mut s = String::new();
-    s.push_str(&format_timing_line(cue));
-    s.push('\n');
-    s.push_str(&render_segments(&cue.segments));
-    s.into_bytes()
+    CueFields::default().packet(cue)
 }
 
 pub(crate) fn bytes_to_cue(bytes: &[u8]) -> Result<SubtitleCue> {
     let text = crate::encoding::decode_subtitle_text(bytes);
-    let mut lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
-    while lines.first().map(|l| l.trim().is_empty()).unwrap_or(false) {
-        lines.remove(0);
-    }
-    if lines.is_empty() {
-        return Err(Error::invalid("WebVTT: empty cue"));
-    }
-    // Skip optional id line.
-    let first = lines[0];
-    let timing_idx = if first.contains("-->") { 0 } else { 1 };
-    if lines.len() <= timing_idx {
-        return Err(Error::invalid("WebVTT: cue has no timing line"));
-    }
-    let (start_us, end_us, pos) = parse_timing_and_settings(lines[timing_idx].trim())
-        .ok_or_else(|| Error::invalid("WebVTT: bad cue timing"))?;
-    let body_lines: Vec<&str> = lines[timing_idx + 1..].to_vec();
-    let body = body_lines.join("\n");
-    let segments = parse_vtt_inline(body.trim_end());
-    Ok(SubtitleCue {
-        start_us,
-        end_us,
-        style_ref: None,
-        positioning: pos,
-        segments,
-    })
+    Ok(parse_packet(&text)?.cue)
+}
+
+fn parse_packet(text: &str) -> Result<ParsedCue<'_>> {
+    let lines: Vec<_> = text
+        .trim_end()
+        .lines()
+        .skip_while(|l| l.trim().is_empty())
+        .collect();
+    parse_cue_lines(&lines)
+}
+
+pub(crate) fn append_packet(
+    track: &mut SubtitleTrack,
+    packet: &oxideav_core::Packet,
+) -> Result<()> {
+    let text = crate::encoding::decode_subtitle_text(&packet.data);
+    let mut parsed = parse_packet(&text)?;
+    crate::codec::apply_packet_timing(&mut parsed.cue, packet);
+    parsed.append_to(track);
+    Ok(())
 }
 
 /// One of the WebVTT §5 default cue-component classes — a foreground colour

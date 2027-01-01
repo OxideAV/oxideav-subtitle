@@ -580,3 +580,27 @@ fn default_cue_component_classes_5_resolve_through_class_segment_name() {
     assert!(webvtt::default_class_color("Cyan").is_none());
     assert!(webvtt::default_class_color("BG_YELLOW").is_none());
 }
+
+#[test]
+fn indexed_cue_fields_are_sparse_and_keep_first_values() {
+    let mut track = oxideav_subtitle::webvtt::parse(
+        b"WEBVTT\n\n00:00.000 --> 00:02.000\nA\n\n00:04.000 --> 00:05.000\nB\n",
+    )
+    .unwrap();
+    for (k, v) in [
+        ("vtt_cue_id.01", "skip"),
+        ("vtt_cue_id.+1", "skip"),
+        ("vtt_cue_extra.1", "vertical:rl"),
+        ("vtt_cue_id.1", "second"),
+        ("vtt_cue_id.1", "skip"),
+        ("vtt_cue_id.99999999999", "skip"),
+    ] {
+        track.metadata.push((k.into(), v.into()));
+    }
+    let out = String::from_utf8(oxideav_subtitle::webvtt::write(&track)).unwrap();
+    assert!(
+        out.contains("second\n00:00:04.000 --> 00:00:05.000 vertical:rl"),
+        "{out}"
+    );
+    assert!(!out.contains("skip"));
+}

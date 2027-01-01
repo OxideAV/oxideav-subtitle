@@ -102,19 +102,20 @@ fn open_srt(input: Box<dyn ReadSeek>, _codecs: &dyn CodecResolver) -> Result<Box
     Ok(Box::new(TextSubtitleDemuxer::new(
         "srt",
         SRT_CODEC_ID,
-        track,
-        &|c| srt::cue_to_bytes(c),
+        &track,
+        &|_, c| srt::cue_to_bytes(c),
     )))
 }
 
 fn open_webvtt(input: Box<dyn ReadSeek>, _codecs: &dyn CodecResolver) -> Result<Box<dyn Demuxer>> {
     let buf = read_all(input)?;
     let track = webvtt::parse(&buf)?;
+    let fields = webvtt::CueFields::index(&track);
     Ok(Box::new(TextSubtitleDemuxer::new(
         "webvtt",
         WEBVTT_CODEC_ID,
-        track,
-        &|c| webvtt::cue_to_bytes(c),
+        &track,
+        &|idx, c| fields.get(idx).copied().unwrap_or_default().packet(c),
     )))
 }
 
@@ -154,8 +155,8 @@ fn open_fmt<F: FormatOps>(
     Ok(Box::new(TextSubtitleDemuxer::new(
         F::FORMAT_NAME,
         F::CODEC_ID,
-        track,
-        &|c| F::cue_to_bytes(c),
+        &track,
+        &|_, c| F::cue_to_bytes(c),
     )))
 }
 
@@ -277,8 +278,8 @@ impl TextSubtitleDemuxer {
     fn new(
         format_name: &'static str,
         codec_id: &'static str,
-        track: SubtitleTrack,
-        to_bytes: &dyn Fn(&oxideav_core::SubtitleCue) -> Vec<u8>,
+        track: &SubtitleTrack,
+        to_bytes: &dyn Fn(usize, &oxideav_core::SubtitleCue) -> Vec<u8>,
     ) -> Self {
         let time_base = TimeBase::new(1, 1_000_000); // microseconds
         let mut params = CodecParameters::audio(CodecId::new(codec_id));
@@ -291,8 +292,8 @@ impl TextSubtitleDemuxer {
         let total_us: i64 = track.cues.last().map(|c| c.end_us).unwrap_or(0);
 
         let mut packets: VecDeque<Packet> = VecDeque::with_capacity(track.cues.len());
-        for cue in &track.cues {
-            let payload = to_bytes(cue);
+        for (idx, cue) in track.cues.iter().enumerate() {
+            let payload = to_bytes(idx, cue);
             let mut pkt = Packet::new(0, time_base, payload);
             pkt.pts = Some(cue.start_us);
             pkt.dts = Some(cue.start_us);
@@ -496,13 +497,13 @@ impl Muxer for LegacyTextSubtitleMuxer {
             track.metadata = parsed.metadata;
         }
         for pkt in &self.buffered {
-            let mut cue = match self.format {
-                "srt" => srt::bytes_to_cue(&pkt.data)?,
-                "webvtt" => webvtt::bytes_to_cue(&pkt.data)?,
-                other => return Err(Error::invalid(format!("unknown subtitle format {other}"))),
-            };
-            crate::codec::apply_packet_timing(&mut cue, pkt);
-            track.cues.push(cue);
+            if self.format == "webvtt" {
+                webvtt::append_packet(&mut track, pkt)?;
+            } else {
+                let mut cue = srt::bytes_to_cue(&pkt.data)?;
+                crate::codec::apply_packet_timing(&mut cue, pkt);
+                track.cues.push(cue);
+            }
         }
         let bytes = match self.format {
             "srt" => srt::write(&track),

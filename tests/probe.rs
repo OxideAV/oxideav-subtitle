@@ -300,3 +300,23 @@ fn cue_timing_uses_packet_clock_and_optional_duration() {
         assert_eq!((cue.start_us, cue.end_us), expected);
     }
 }
+
+#[test]
+fn webvtt_packets_retain_identifiers_settings_and_markup() {
+    let reg = make_registry();
+    let src = b"WEBVTT\n\nfirst\n00:01.000 --> 00:02.000 vertical:rl region:west\nA &amp; <i>B</i>\n\n00:02.500 --> 00:03.000\nC\n";
+    let mut dmx = reg
+        .open_demuxer(
+            "webvtt",
+            Box::new(Cursor::new(src.to_vec())),
+            &oxideav_core::NullCodecResolver,
+        )
+        .unwrap();
+    let first = String::from_utf8(dmx.next_packet().unwrap().data).unwrap();
+    assert_eq!(
+        first,
+        "first\n00:00:01.000 --> 00:00:02.000 vertical:rl region:west\nA &amp; <i>B</i>"
+    );
+    let second = String::from_utf8(dmx.next_packet().unwrap().data).unwrap();
+    assert_eq!(second, "00:00:02.500 --> 00:00:03.000\nC");
+}
