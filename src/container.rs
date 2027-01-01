@@ -19,11 +19,11 @@
 //! `**START SCRIPT**` marker; VPlayer scores 70 on the generic
 //! `HH:MM:SS:` line shape.
 
-use std::collections::VecDeque;
 use std::io::{Read, SeekFrom, Write};
 
 use oxideav_core::{
-    CodecId, CodecParameters, CodecResolver, Error, MediaType, Packet, Result, StreamInfo, TimeBase,
+    CodecId, CodecParameters, CodecResolver, Error, Packet, Result, SharedBytes, SharedPacket,
+    StreamInfo, TimeBase,
 };
 use oxideav_core::{ContainerRegistry, Demuxer, Muxer, ProbeData, ReadSeek, WriteSeek};
 
@@ -268,10 +268,19 @@ fmt_ops_infallible_write!(Sami, "sami", sami);
 // serialisation so the demuxer works for every format without a dispatch
 // branch per format.
 
+struct CuePacket {
+    start: i64,
+    duration: i64,
+    bytes: std::ops::Range<usize>,
+}
+
 struct TextSubtitleDemuxer {
     format_name: &'static str,
     streams: [StreamInfo; 1],
-    packets: VecDeque<Packet>,
+    cues: Vec<CuePacket>,
+    payload: SharedBytes,
+    ordered: bool,
+    next: usize,
 }
 
 impl TextSubtitleDemuxer {
@@ -281,25 +290,23 @@ impl TextSubtitleDemuxer {
         track: &SubtitleTrack,
         to_bytes: &dyn Fn(usize, &oxideav_core::SubtitleCue) -> Vec<u8>,
     ) -> Self {
-        let time_base = TimeBase::new(1, 1_000_000); // microseconds
-        let mut params = CodecParameters::audio(CodecId::new(codec_id));
-        params.media_type = MediaType::Subtitle;
-        params.sample_rate = None;
-        params.channels = None;
-        params.sample_format = None;
+        let time_base = TimeBase::MICROS;
+        let mut params = CodecParameters::subtitle(CodecId::new(codec_id));
         params.extradata = track.extradata.clone();
 
-        let total_us: i64 = track.cues.last().map(|c| c.end_us).unwrap_or(0);
-
-        let mut packets: VecDeque<Packet> = VecDeque::with_capacity(track.cues.len());
+        let mut payload = Vec::new();
+        let mut cues = Vec::with_capacity(track.cues.len());
+        let mut total_us = 0;
         for (idx, cue) in track.cues.iter().enumerate() {
-            let payload = to_bytes(idx, cue);
-            let mut pkt = Packet::new(0, time_base, payload);
-            pkt.pts = Some(cue.start_us);
-            pkt.dts = Some(cue.start_us);
-            pkt.duration = Some(cue.end_us.saturating_sub(cue.start_us).max(0));
-            pkt.flags.keyframe = true;
-            packets.push_back(pkt);
+            let offset = payload.len();
+            payload.extend_from_slice(&to_bytes(idx, cue));
+            cues.push(CuePacket {
+                start: cue.start_us,
+                duration: cue.end_us.saturating_sub(cue.start_us).max(0),
+                bytes: offset..payload.len(),
+            });
+            // Overlapping captions can outlast the final entry.
+            total_us = total_us.max(cue.end_us);
         }
 
         let stream = StreamInfo {
@@ -313,7 +320,10 @@ impl TextSubtitleDemuxer {
         Self {
             format_name,
             streams: [stream],
-            packets,
+            ordered: cues.is_sorted_by_key(|cue| cue.start),
+            cues,
+            payload: SharedBytes::from(payload),
+            next: 0,
         }
     }
 }
@@ -328,7 +338,44 @@ impl Demuxer for TextSubtitleDemuxer {
     }
 
     fn next_packet(&mut self) -> Result<Packet> {
-        self.packets.pop_front().ok_or(Error::Eof)
+        self.next_shared_packet().map(Into::into)
+    }
+
+    fn next_shared_packet(&mut self) -> Result<SharedPacket> {
+        let cue = self.cues.get(self.next).ok_or(Error::Eof)?;
+        self.next += 1;
+        Ok(
+            SharedPacket::new(0, TimeBase::MICROS, self.payload.slice(cue.bytes.clone()))
+                .with_pts(cue.start)
+                .with_dts(cue.start)
+                .with_duration(cue.duration)
+                .with_keyframe(true),
+        )
+    }
+
+    fn seek_to(&mut self, stream: u32, pts: i64) -> Result<i64> {
+        if stream != 0 {
+            return Err(Error::invalid("subtitle stream index must be zero"));
+        }
+        if self.cues.is_empty() {
+            return Err(Error::Eof);
+        }
+        self.next = if self.ordered {
+            // Land on the first cue at the chosen timestamp so all
+            // simultaneous captions are available to the caller.
+            let upper = self.cues.partition_point(|c| c.start <= pts);
+            let start = self.cues[upper.saturating_sub(1)].start;
+            self.cues[..upper].partition_point(|c| c.start < start)
+        } else {
+            // Preserve source order on files with out-of-order timings.
+            self.cues
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, cue)| (cue.start > pts, cue.start.abs_diff(pts)))
+                .ok_or(Error::Eof)?
+                .0
+        };
+        Ok(self.cues[self.next].start)
     }
 
     fn duration_micros(&self) -> Option<i64> {

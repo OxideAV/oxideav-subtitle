@@ -9,11 +9,17 @@ SAMI, EBU STL — plus a text-to-RGBA compositor and a
 
 Part of the [oxideav](https://github.com/OxideAV/oxideav-workspace) framework — a pure-Rust media transcoding and streaming stack. Codec, container, and filter crates are implemented from the spec (no C codec libraries linked or wrapped, no `*-sys` crates). Optional hardware-engine crates (`oxideav-videotoolbox` / `-audiotoolbox` / `-vaapi` / `-vdpau` / `-nvidia` / `-vulkan-video`) bridge to OS APIs via runtime `dlsym`; pass `--no-hwaccel` (or omit the `hwaccel` feature) to opt out.
 
+Standalone subtitle demuxers expose one stream timed in microseconds.
+`seek_to(0, pts)` selects the nearest cue start at or before the target,
+or the first start if the target is earlier. Simultaneous captions replay
+together. Use `next_shared_packet()` for a view into the retained text
+buffer or `next_packet()` for an owned payload.
+
 ## Usage
 
 ```toml
 [dependencies]
-oxideav-subtitle = "0.0"
+oxideav-subtitle = "0.2"
 ```
 
 ## Text-to-RGBA rendering

@@ -320,3 +320,55 @@ fn webvtt_packets_retain_identifiers_settings_and_markup() {
     let second = String::from_utf8(dmx.next_packet().unwrap().data).unwrap();
     assert_eq!(second, "00:00:02.500 --> 00:00:03.000\nC");
 }
+
+#[test]
+fn seek_replays_simultaneous_cues_and_shares_data_after_eof() {
+    let reg = make_registry();
+    let input = b"WEBVTT\n\n00:01.000 --> 00:09.000\nA\n\n00:03.000 --> 00:04.000\nB\n\n00:03.000 --> 00:05.000\nC\n";
+    let mut dmx = reg
+        .open_demuxer(
+            "webvtt",
+            Box::new(Cursor::new(input.to_vec())),
+            &oxideav_core::NullCodecResolver,
+        )
+        .unwrap();
+    assert_eq!(dmx.duration_micros(), Some(9_000_000));
+    assert_eq!(dmx.seek_to(0, -1).unwrap(), 1_000_000);
+    let a = dmx.next_shared_packet().unwrap();
+    assert!(dmx.seek_to(1, 0).is_err());
+    let b = dmx.next_packet().unwrap();
+    assert!(b.data.ends_with(b"B"));
+    let c = dmx.next_shared_packet().unwrap();
+    assert!(c.data.as_slice().ends_with(b"C"));
+    assert!(a.data.shares_buffer_with(&c.data));
+    assert!(matches!(dmx.next_packet(), Err(oxideav_core::Error::Eof)));
+    for pts in [i64::MAX, 3_000_000, 3_500_000] {
+        assert_eq!(dmx.seek_to(0, pts).unwrap(), 3_000_000);
+        assert_eq!(dmx.next_packet().unwrap().data, b.data);
+    }
+    assert_eq!(dmx.seek_to(0, 2_999_999).unwrap(), 1_000_000);
+    let replay = dmx.next_shared_packet().unwrap();
+    drop(dmx);
+    assert_eq!(a.data.as_slice(), replay.data.as_slice());
+}
+
+#[test]
+fn seek_on_empty_and_unordered_inputs() {
+    let reg = make_registry();
+    let open = |body: &str| {
+        reg.open_demuxer(
+            "webvtt",
+            Box::new(Cursor::new(format!("WEBVTT\n\n{body}").into_bytes())),
+            &oxideav_core::NullCodecResolver,
+        )
+        .unwrap()
+    };
+    let mut empty = open("");
+    assert!(matches!(empty.seek_to(0, 0), Err(oxideav_core::Error::Eof)));
+    let mut dmx = open("00:09.000 --> 00:10.000\nA\n\n00:01.000 --> 00:04.000\nB\n");
+    assert_eq!(dmx.next_packet().unwrap().pts, Some(9_000_000));
+    assert_eq!(dmx.seek_to(0, 8_999_999).unwrap(), 1_000_000);
+    assert!(dmx.next_packet().unwrap().data.ends_with(b"B"));
+    assert_eq!(dmx.seek_to(0, i64::MIN).unwrap(), 1_000_000);
+    assert_eq!(dmx.seek_to(0, i64::MAX).unwrap(), 9_000_000);
+}

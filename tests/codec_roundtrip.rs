@@ -95,6 +95,10 @@ fn roundtrip(codec: &str, format: &str) -> oxideav_core::Result<()> {
         assert_eq!(cue.start_us, start);
     }
     assert!(matches!(dmx.next_packet(), Err(Error::Eof)));
+    assert_eq!(dmx.seek_to(0, 3_000_000)?, 1_000_000);
+    assert_eq!(dmx.next_shared_packet()?.pts, Some(1_000_000));
+    assert_eq!(dmx.seek_to(0, 5_000_000)?, 5_000_000);
+    assert_eq!(dmx.next_packet()?.pts, Some(5_000_000));
     Ok(())
 }
 
