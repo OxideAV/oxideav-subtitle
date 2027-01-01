@@ -74,15 +74,8 @@ impl Decoder for SubtitleDecoder {
             Kind::Srt => srt::bytes_to_cue(&packet.data)?,
             Kind::WebVtt => webvtt::bytes_to_cue(&packet.data)?,
         };
-        // If the packet carried an overriding pts/duration, honour it.
         let mut cue = cue;
-        if let Some(pts) = packet.pts {
-            // Rescale the pts from packet.time_base into microseconds.
-            let us = rescale_to_us(pts, packet.time_base);
-            let span = cue.end_us.saturating_sub(cue.start_us);
-            cue.start_us = us;
-            cue.end_us = us.saturating_add(span);
-        }
+        apply_packet_timing(&mut cue, packet);
         self.pending.push_back(Frame::Subtitle(cue));
         Ok(())
     }
@@ -157,8 +150,17 @@ impl Encoder for SubtitleEncoder {
     }
 }
 
-fn rescale_to_us(pts: i64, tb: TimeBase) -> i64 {
-    // Avoid 128-bit math helper dependency; use ratio-based conversion.
-    // Using the existing tb.rescale.
-    tb.rescale(pts, TimeBase::new(1, 1_000_000))
+/// A muxer or segment timeline may have shifted the packet away from
+/// the times embedded in the cue text. Keep the original span if there
+/// is no usable packet duration.
+pub(crate) fn apply_packet_timing(cue: &mut oxideav_core::SubtitleCue, packet: &Packet) {
+    let micros = |t| packet.time_base.rescale_checked(t, TimeBase::MICROS);
+    let start = packet.pts.and_then(micros).unwrap_or(cue.start_us);
+    let span = packet
+        .duration
+        .and_then(micros)
+        .filter(|d| *d >= 0)
+        .unwrap_or_else(|| cue.end_us.saturating_sub(cue.start_us));
+    cue.start_us = start;
+    cue.end_us = start.saturating_add(span);
 }

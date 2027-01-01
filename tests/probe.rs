@@ -269,3 +269,34 @@ fn sami_probe_needs_the_sami_element() {
         90
     );
 }
+
+#[test]
+fn cue_timing_uses_packet_clock_and_optional_duration() {
+    use oxideav_core::{CodecId, CodecParameters, CodecRegistry, Frame, Packet, TimeBase};
+    let mut codecs = CodecRegistry::new();
+    oxideav_subtitle::register_codecs(&mut codecs);
+    let mut decoder = codecs
+        .first_decoder(&CodecParameters::subtitle(CodecId::new("webvtt")))
+        .unwrap();
+    for (pts, duration, expected) in [
+        (None, None, (1_000_000, 3_000_000)),
+        (Some(45000), None, (500_000, 2_500_000)),
+        (Some(45000), Some(90000), (500_000, 1_500_000)),
+        (None, Some(45000), (1_000_000, 1_500_000)),
+        (Some(0), Some(-1), (0, 2_000_000)),
+        (Some(0), Some(0), (0, 0)),
+    ] {
+        let mut p = Packet::new(
+            0,
+            TimeBase::new(1, 90_000),
+            b"00:01.000 --> 00:03.000\ntext".to_vec(),
+        );
+        p.pts = pts;
+        p.duration = duration;
+        decoder.send_packet(&p).unwrap();
+        let Frame::Subtitle(cue) = decoder.receive_frame().unwrap() else {
+            panic!()
+        };
+        assert_eq!((cue.start_us, cue.end_us), expected);
+    }
+}

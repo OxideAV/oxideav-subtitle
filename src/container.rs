@@ -410,7 +410,8 @@ impl<F: FormatOps> Muxer for GenericTextSubtitleMuxer<F> {
             track.metadata = parsed.metadata;
         }
         for pkt in &self.buffered {
-            let cue = F::bytes_to_cue(&pkt.data)?;
+            let mut cue = F::bytes_to_cue(&pkt.data)?;
+            crate::codec::apply_packet_timing(&mut cue, pkt);
             track.cues.push(cue);
         }
         let bytes = F::write(&track)?;
@@ -495,11 +496,12 @@ impl Muxer for LegacyTextSubtitleMuxer {
             track.metadata = parsed.metadata;
         }
         for pkt in &self.buffered {
-            let cue = match self.format {
+            let mut cue = match self.format {
                 "srt" => srt::bytes_to_cue(&pkt.data)?,
                 "webvtt" => webvtt::bytes_to_cue(&pkt.data)?,
                 other => return Err(Error::invalid(format!("unknown subtitle format {other}"))),
             };
+            crate::codec::apply_packet_timing(&mut cue, pkt);
             track.cues.push(cue);
         }
         let bytes = match self.format {
