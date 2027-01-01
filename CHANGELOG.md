@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3](https://github.com/OxideAV/oxideav-subtitle/compare/v0.2.2...v0.2.3) - 2027-01-01
+
+### Added
+
+- seek and share indexed caption packets in text demuxers
+
+### Fixed
+
+- read and write long EBU STL captions across text extension blocks
+- enable TTML, SAMI and EBU STL codecs and honor packet durations across formats
+- apply packet timing on subtitle decode and text remux
+
+### Other
+
+- index WebVTT cue metadata once and retain it through remuxing
+
 ## [0.2.2](https://github.com/OxideAV/oxideav-subtitle/compare/v0.2.1...v0.2.2) - 2026-12-27
 
 ### Other
