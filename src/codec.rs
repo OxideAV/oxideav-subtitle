@@ -20,7 +20,7 @@ pub const WEBVTT_CODEC_ID: &str = "webvtt";
 /// Build a subtitle decoder by dispatching on `params.codec_id`.
 pub fn make_decoder(params: &CodecParameters) -> Result<Box<dyn Decoder>> {
     let kind = match (params.codec_id.as_str(), &params.tag) {
-        (MOV_TEXT_CODEC_ID, _) => Payload::Tx3g,
+        (MOV_TEXT_CODEC_ID, _) => Payload::Tx3g(crate::tx3g::Style::from_entry(&params.extradata)),
         (SRT_CODEC_ID, Some(oxideav_core::CodecTag::Matroska(id))) if id == "S_TEXT/UTF8" => {
             Payload::MatroskaSrt
         }
@@ -83,7 +83,7 @@ enum Payload {
     MatroskaSrt,
     MatroskaVtt,
     WebmVtt,
-    Tx3g,
+    Tx3g(crate::tx3g::Style),
 }
 
 impl Payload {
@@ -112,44 +112,13 @@ impl Payload {
                     .ok_or_else(|| Error::invalid("WebM WebVTT: missing cue header"))?;
                 webvtt::parse_vtt_inline(body)
             }
-            Self::Tx3g => {
-                // QuickTime subtitle sample data. The byte count excludes
-                // the length word and any trailing display modifiers.
-                let (length, rest) = data
-                    .split_first_chunk::<2>()
-                    .ok_or_else(|| Error::invalid("tx3g: missing text length"))?;
-                let n = usize::from(u16::from_be_bytes(*length));
-                if n == 0 {
-                    return Ok(None); // clear sample during a gap
-                }
-                let text = rest
-                    .get(..n)
-                    .ok_or_else(|| Error::invalid("tx3g: truncated text"))?;
-                plain_segments(decode_subtitle_text(text))
-            }
+            Self::Tx3g(style) => return style.decode(data),
         };
         Ok(Some(oxideav_core::SubtitleCue {
             segments,
             ..Default::default()
         }))
     }
-}
-
-fn plain_segments(text: String) -> Vec<oxideav_core::Segment> {
-    use oxideav_core::Segment;
-    if !text.contains('\n') {
-        return vec![Segment::Text(text)];
-    }
-    let mut out = Vec::new();
-    for (i, line) in text.split('\n').enumerate() {
-        if i != 0 {
-            out.push(Segment::LineBreak);
-        }
-        if !line.is_empty() {
-            out.push(Segment::Text(line.to_string()));
-        }
-    }
-    out
 }
 
 struct SubtitleDecoder {

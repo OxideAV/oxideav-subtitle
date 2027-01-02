@@ -12,7 +12,9 @@ Part of the [oxideav](https://github.com/OxideAV/oxideav-workspace) framework â€
 Embedded decoding supports Matroska `S_TEXT/UTF8` and `S_TEXT/WEBVTT`,
 WebM `D_WEBVTT/*` and MP4 `mov_text` (`tx3g`). Packet timestamps and
 durations set cue times. MP4 decoding reads UTF-8 and BOM-marked UTF-16
-text, skips clear samples and ignores optional display modifiers. WebM
+text, skips clear samples and carries bold, italic, underline and foreground
+color from the track and `styl` records. White uses the renderer default.
+Font metrics, opacity and placement are ignored. WebM
 cue identifiers and settings are omitted from the visible text.
 
 Standalone subtitle demuxers expose one stream timed in microseconds.

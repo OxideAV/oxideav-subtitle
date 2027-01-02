@@ -80,6 +80,7 @@ pub mod subviewer2;
 pub(crate) mod timecalc;
 pub mod transform;
 pub mod ttml;
+mod tx3g;
 pub mod vplayer;
 pub mod webvtt;
 

@@ -86,3 +86,49 @@ fn matroska_blocks_keep_markup_and_webm_strips_only_the_header() {
             .is_err()
     );
 }
+
+#[test]
+fn styled_text_indexes_characters_and_keeps_the_unstyled_tail() {
+    let mut p = CodecParameters::subtitle(CodecId::new("mov_text"));
+    p.extradata = vec![0; 30];
+    p.extradata[24] = 2; // italic unless overridden
+    let mut d = make_decoder(&p).unwrap();
+    let text = "雪abc!";
+    let mut data = (text.len() as u16).to_be_bytes().to_vec();
+    data.extend_from_slice(text.as_bytes());
+    data.extend_from_slice(b"\0\0\0\x08frcd\0\0\0\x22styl\0\x02");
+    data.extend_from_slice(&[0, 1, 0, 4, 0, 1, 5, 16, 100, 150, 200, 255]);
+    data.extend_from_slice(&[0, 2, 0, 4, 0, 1, 2, 16, 255, 255, 255, 255]); // overlaps
+    d.send_packet(&Packet::new(0, TimeBase::MICROS, data))
+        .unwrap();
+    let Frame::Subtitle(c) = d.receive_frame().unwrap() else {
+        panic!()
+    };
+    assert_eq!(oxideav_subtitle::ir::plain_text(&c.segments), text);
+    let [
+        Segment::Italic(_),
+        Segment::Color { rgb, children },
+        Segment::Italic(_),
+    ] = &c.segments[..]
+    else {
+        panic!("{:?}", c.segments)
+    };
+    assert_eq!(rgb, &(100, 150, 200));
+    assert!(
+        matches!(&children[..],[Segment::Bold(inner)] if matches!(&inner[..],[Segment::Underline(_)]))
+    );
+    assert_eq!(oxideav_subtitle::ir::plain_text(children), "abc");
+}
+
+#[test]
+fn broken_optional_modifiers_preserve_the_caption() {
+    for trailer in [
+        b"\0\0\0\x0astyl\0\x01".as_slice(),
+        b"\0\0\0\0styl",
+        b"\0\0\0\x7fextr",
+    ] {
+        let data = [b"\0\x01A".as_slice(), trailer].concat();
+        let c = cue("mov_text", None, &data);
+        assert_eq!(oxideav_subtitle::ir::plain_text(&c.segments), "A");
+    }
+}
