@@ -1215,7 +1215,7 @@ fn append_timing_line(s: &mut String, cue: &SubtitleCue, extras: Option<&str>) {
 // ---------------------------------------------------------------------------
 // WebVTT inline parser.
 
-fn parse_vtt_inline(body: &str) -> Vec<Segment> {
+pub(crate) fn parse_vtt_inline(body: &str) -> Vec<Segment> {
     let mut p = VttParser { src: body, pos: 0 };
     p.parse_until(None, false)
 }

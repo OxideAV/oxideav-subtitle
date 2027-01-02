@@ -118,9 +118,7 @@ pub use ttml::{
     cue_effective_style, effective_style_for_cue_index, region_style, resolve_referenced_style,
 };
 
-/// Shape a shared capability set for a subtitle codec. Every text
-/// subtitle registered here is `decode=true, encode=true, intra_only=true,
-/// lossless=true, media_type=Subtitle`.
+/// Shared defaults for standalone text formats.
 fn subtitle_caps(impl_name: &str) -> CodecCapabilities {
     // Constructor + builders: `CodecCapabilities` is `#[non_exhaustive]`, so
     // a literal (or struct update) here would stop compiling whenever core
@@ -148,6 +146,16 @@ pub fn register_codecs(reg: &mut CodecRegistry) {
                 .encoder(codec::make_encoder),
         );
     }
+
+    reg.register(
+        CodecInfo::new(CodecId::new(codec::MOV_TEXT_CODEC_ID))
+            .capabilities(
+                CodecCapabilities::subtitle("mov_text_sw")
+                    .with_lossless(false)
+                    .with_decode(),
+            )
+            .decoder(codec::make_decoder),
+    );
 
     // Per-format factories for the rest.
     macro_rules! register_text {

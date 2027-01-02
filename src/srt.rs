@@ -316,7 +316,7 @@ fn format_ts(us: i64) -> String {
 // Unknown tags survive as Segment::Raw (angle brackets included) so the
 // round-trip preserves them.
 
-fn parse_inline_tags(body: &str) -> Vec<Segment> {
+pub(crate) fn parse_inline_tags(body: &str) -> Vec<Segment> {
     let mut p = Parser { src: body, pos: 0 };
     p.parse_until(None)
 }

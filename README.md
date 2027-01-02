@@ -9,6 +9,12 @@ SAMI, EBU STL — plus a text-to-RGBA compositor and a
 
 Part of the [oxideav](https://github.com/OxideAV/oxideav-workspace) framework — a pure-Rust media transcoding and streaming stack. Codec, container, and filter crates are implemented from the spec (no C codec libraries linked or wrapped, no `*-sys` crates). Optional hardware-engine crates (`oxideav-videotoolbox` / `-audiotoolbox` / `-vaapi` / `-vdpau` / `-nvidia` / `-vulkan-video`) bridge to OS APIs via runtime `dlsym`; pass `--no-hwaccel` (or omit the `hwaccel` feature) to opt out.
 
+Embedded decoding supports Matroska `S_TEXT/UTF8` and `S_TEXT/WEBVTT`,
+WebM `D_WEBVTT/*` and MP4 `mov_text` (`tx3g`). Packet timestamps and
+durations set cue times. MP4 decoding reads UTF-8 and BOM-marked UTF-16
+text, skips clear samples and ignores optional display modifiers. WebM
+cue identifiers and settings are omitted from the visible text.
+
 Standalone subtitle demuxers expose one stream timed in microseconds.
 `seek_to(0, pts)` selects the nearest cue start at or before the target,
 or the first start if the target is earlier. Simultaneous captions replay
