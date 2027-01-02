@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4](https://github.com/OxideAV/oxideav-subtitle/compare/v0.2.3...v0.2.4) - 2027-01-02
+
+### Added
+
+- carry MP4 style runs into extracted timed text
+- decode MP4 timed text and Matroska and WebM subtitle blocks
+
 ## [0.2.3](https://github.com/OxideAV/oxideav-subtitle/compare/v0.2.2...v0.2.3) - 2027-01-01
 
 ### Added
